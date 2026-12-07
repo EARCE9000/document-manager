@@ -54,7 +54,7 @@ services:
   # ベクトルDB本体。REST(8080)とgRPC(50051)の両方をappコンテナから使う
   weaviate:
     # 版は決めておく(latest だと、作り直すたびに知らないうちに版が変わる)
-    image: docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:-1.36.24}
+    image: docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:-1.41.1}
     restart: unless-stopped
     ports:
       - "8081:8080"
@@ -72,7 +72,8 @@ services:
       - API_BASED_MODULES_DISABLED=true
       # 使い方の統計を Weaviate 社へ送らない
       - DISABLE_TELEMETRY=true
-      - DEFAULT_VECTORIZER_MODULE=text2vec-transformers
+      # ベクトル化の方式は、アプリがコレクションを作るときに必ず指定する(app/lib/vector-search.js)。
+      # Weaviate は v1.40 から DEFAULT_VECTORIZER_MODULE を読まないので、置かない
       - TRANSFORMERS_INFERENCE_API=http://t2v-transformers:8080
       - CLUSTER_HOSTNAME=node1
     volumes:

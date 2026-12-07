@@ -259,7 +259,7 @@ services:
       - weaviate
 
   weaviate:
-    image: docker.io/semitechnologies/weaviate:1.36.24
+    image: docker.io/semitechnologies/weaviate:1.41.1
     restart: always
     environment:
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
@@ -267,7 +267,6 @@ services:
       ENABLE_MODULES: text2vec-transformers,text2vec-cohere,text2vec-openai,text2vec-aws
       API_BASED_MODULES_DISABLED: "true"   # ENABLE_MODULES 以外を切る(v1.33 から既定で有効)
       DISABLE_TELEMETRY: "true"
-      DEFAULT_VECTORIZER_MODULE: text2vec-transformers
       TRANSFORMERS_INFERENCE_API: http://t2v-transformers:8080
       CLUSTER_HOSTNAME: node1
     volumes:
