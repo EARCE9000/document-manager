@@ -34,8 +34,8 @@ body {
 }
 
 /*
- * 「自動で最新に切り替える」のスイッチ。文書の右上に重なるので、ふだんは薄くしておき、
- * 指を乗せたとき・オンのときだけはっきり出す。右端は文書のスクロールバーを避ける
+ * 「自動で最新に切り替える」の OFF / ON。文書の右上に重なるので、ふだんは薄くしておき、
+ * 指を乗せたとき・ON のときだけはっきり出す。右端は文書のスクロールバーを避ける
  */
 #autoPanel {
 	position: absolute;
@@ -52,8 +52,9 @@ body {
 	pointer-events: auto;
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	padding: 3px 10px 3px 8px;
+	gap: 8px;
+	padding: 3px 4px 3px 10px;
+	font: inherit;
 	font-size: 12px;
 	color: #555;
 	background: rgba(255, 255, 255, 0.92);
@@ -63,11 +64,26 @@ body {
 	cursor: pointer;
 	user-select: none;
 	opacity: 0.55;
-	transition: opacity 0.15s;
+	transition: opacity 0.15s, background 0.15s;
 }
-#autoSwitch:hover, #autoSwitch:focus-within, #autoSwitch.on { opacity: 1; }
-#autoSwitch.on { color: #1f6f43; border-color: #9fd3b4; background: rgba(240, 250, 244, 0.95); }
-#autoSwitch input { margin: 0; cursor: pointer; }
+#autoSwitch:hover, #autoSwitch:focus-visible, #autoSwitch[aria-pressed="true"] { opacity: 1; }
+#autoSwitch:hover { background: #f5f5f5; }
+#autoSwitch:focus-visible { outline: 2px solid #2e9e5e; outline-offset: 2px; }
+
+/* いまの状態(OFF / ON)。押すたびに入れ替わる */
+#autoState {
+	min-width: 34px;
+	padding: 1px 8px;
+	font-size: 11px;
+	font-weight: 700;
+	text-align: center;
+	color: #fff;
+	background: #8a8a8a;
+	border-radius: 999px;
+}
+#autoSwitch[aria-pressed="true"] { color: #1f6f43; border-color: #9fd3b4; background: rgba(240, 250, 244, 0.95); }
+#autoSwitch[aria-pressed="true"]:hover { background: #e6f5ec; }
+#autoSwitch[aria-pressed="true"] #autoState { background: #2e9e5e; }
 
 /* 自動で切り替えたことの知らせ。数秒で消える。文書を押し下げないよう、重ねて出す */
 #autoNotice {

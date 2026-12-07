@@ -12,7 +12,7 @@
  *   - 押せば確かに新しい版に変わること(帯だけ出て変わらない、が最悪)
  *   - 包んでも、文書に仕込まれたスクリプトは動かないままであること
  *
- * 右上のスイッチで「自動で最新に切り替える」を選んだときは、帯を出さずに切り替え、
+ * 右上のボタン(押すたびに OFF / ON)で「自動で最新に切り替える」を ON にしたときは、帯を出さずに切り替え、
  * 読んでいた位置を保つ(別の画面に出して書き換えを追いかける使い方のため)。
  *
  * 実行には Chromium が必要: `npx playwright install chromium`
@@ -271,35 +271,40 @@ test.describe.serial("共有リンクで開いた文書(実ブラウザ)", () =>
 		expect(next, "ログイン後の戻り先が共有リンクになっていない").toBe(`/api/documents/alias/${v1.alias}/viewer`);
 	});
 
-	// ---- 自動で最新に切り替える(右上のスイッチ)----
-	// 既定は「切り替えない」のまま(上の各テストは、スイッチに触らずに帯の動きを確かめている)
+	// ---- 自動で最新に切り替える(右上のボタン。押すたびに OFF / ON)----
+	// 既定は「切り替えない」のまま(上の各テストは、このボタンに触らずに帯の動きを確かめている)
 
-	test("スイッチは既定でオフ。オンにすると、開き直しても覚えている", async ({request, page}) => {
+	test("既定は OFF。押すと ON になり、開き直しても覚えている", async ({request, page}) => {
 		const v1 = await upload(request, `自動の設定${STAMP}.txt`, "本文");
 		await openShared(page, v1.alias);
 
-		const toggle = page.locator("#autoReloadToggle");
-		await expect(toggle).toBeVisible();
-		await expect(toggle, "既定で自動になっている(読んでいる途中で勝手に変わる)").not.toBeChecked();
+		const button = page.locator("#autoSwitch");
+		await expect(button).toBeVisible();
+		await expect(button, "既定で自動になっている(読んでいる途中で勝手に変わる)").toHaveAttribute("aria-pressed", "false");
+		await expect(page.locator("#autoState")).toHaveText("OFF");
 
-		await toggle.check();
+		// 1 つのボタンを押すたびに OFF / ON が入れ替わる
+		await button.click();
+		await expect(button).toHaveAttribute("aria-pressed", "true");
+		await expect(page.locator("#autoState")).toHaveText("ON");
 		await page.reload();
 		await expectWrapped(page, v1.alias);
-		await expect(page.locator("#autoReloadToggle"), "オンにしたのを覚えていない").toBeChecked();
+		await expect(page.locator("#autoSwitch"), "ON にしたのを覚えていない").toHaveAttribute("aria-pressed", "true");
 
-		// オフに戻せること(戻せないと、いつもの読み方に戻れない)
-		await page.locator("#autoReloadToggle").uncheck();
+		// もう一度押すと OFF に戻る(戻せないと、いつもの読み方に戻れない)
+		await page.click("#autoSwitch");
+		await expect(page.locator("#autoState")).toHaveText("OFF");
 		await page.reload();
-		await expect(page.locator("#autoReloadToggle")).not.toBeChecked();
+		await expect(page.locator("#autoSwitch")).toHaveAttribute("aria-pressed", "false");
 	});
 
-	test("オンのときは、帯を出さずに新しい版へ切り替え、切り替えたことを知らせる", async ({request, page}) => {
+	test("ON のときは、帯を出さずに新しい版へ切り替え、切り替えたことを知らせる", async ({request, page}) => {
 		const v1 = await upload(request, `自動切替${STAMP}.txt`, "自動の前の本文");
 		await openShared(page, v1.alias);
-		await page.locator("#autoReloadToggle").check();
+		await page.click("#autoSwitch");
 
 		await upload(request, `自動切替${STAMP}.txt`, "自動の後の本文", v1.id);
-		await expect(page.frameLocator("#content").locator("body"), "オンなのに切り替わらない")
+		await expect(page.frameLocator("#content").locator("body"), "ON なのに切り替わらない")
 			.toContainText("自動の後の本文", {timeout: 15000});
 		await expect(page.locator("#updateBar"), "自動で切り替えたのに帯が出ている").toBeHidden();
 		// 知らないうちに中身が変わったと思わせない
@@ -314,7 +319,7 @@ test.describe.serial("共有リンクで開いた文書(実ブラウザ)", () =>
 		const lines = (label) => Array.from({length: 400}, (_, i) => `${label} ${i + 1} 行目`).join("\n");
 		const v1 = await upload(request, `位置${STAMP}.txt`, lines("前の版"));
 		await openShared(page, v1.alias);
-		await page.locator("#autoReloadToggle").check();
+		await page.click("#autoSwitch");
 		await expect(page.frameLocator("#content").locator("body")).toContainText("前の版 400 行目");
 
 		// 半分ほど下りておく
@@ -335,14 +340,14 @@ test.describe.serial("共有リンクで開いた文書(実ブラウザ)", () =>
 		expect(await ratioOf()).toBeLessThan(0.6);
 	});
 
-	test("帯が出ている間にオンにすると、その場で新しい版に切り替わる", async ({request, page}) => {
+	test("帯が出ている間に ON にすると、その場で新しい版に切り替わる", async ({request, page}) => {
 		const v1 = await upload(request, `後からオン${STAMP}.txt`, "オンにする前の本文");
 		await openShared(page, v1.alias);
 		await upload(request, `後からオン${STAMP}.txt`, "オンにした後の本文", v1.id);
 		await expect(page.locator("#updateBar")).toBeVisible({timeout: 15000});
 
-		await page.locator("#autoReloadToggle").check();
-		await expect(page.frameLocator("#content").locator("body"), "オンにしても切り替わらない")
+		await page.click("#autoSwitch");
+		await expect(page.frameLocator("#content").locator("body"), "ON にしても切り替わらない")
 			.toContainText("オンにした後の本文", {timeout: 15000});
 		await expect(page.locator("#updateBar")).toBeHidden();
 	});

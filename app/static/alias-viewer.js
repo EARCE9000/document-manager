@@ -8,8 +8,8 @@
  * 上に帯を出して、押されたときだけ入れ替える。
  *
  * ただし、別の画面に出しておいて書き換えを追いかけたい使い方もある(AI が直していく文書を
- * 横で見る、会議で映しておく)。そのため右上のスイッチで「自動で最新に切り替える」も選べる。
- * オンのときは帯を出さずにすぐ入れ替え、読んでいた位置(全体の何割か)を保つ。
+ * 横で見る、会議で映しておく)。そのため右上のボタン(押すたびに OFF / ON)で「自動で最新に切り替える」も選べる。
+ * ON のときは帯を出さずにすぐ入れ替え、読んでいた位置(全体の何割か)を保つ。
  * 設定はこのブラウザに覚えさせる(共有リンクごとではない)。
  *
  * 文書の中身は信用できない入力なので、iframeから allow-scripts を外している
@@ -150,7 +150,7 @@ const authBar = document.getElementById("authBar");
 const authLoginButton = document.getElementById("authLoginButton");
 const autoPanel = document.getElementById("autoPanel");
 const autoSwitch = document.getElementById("autoSwitch");
-const autoReloadToggle = document.getElementById("autoReloadToggle");
+const autoState = document.getElementById("autoState");
 const autoNotice = document.getElementById("autoNotice");
 
 // いま出している版。これと指す先が食い違ったら、新しい版が出たということ
@@ -158,7 +158,7 @@ let shownDocumentId = null;
 // いま出している枠で、読んでいる位置を保てるか(テキスト・HTML だけ。図は専用のビューアが描くので先頭から)
 let shownKeepsPosition = false;
 
-// ---- 自動で最新に切り替える(右上のスイッチ)----
+// ---- 自動で最新に切り替える(右上のボタン。押すたびに OFF / ON)----
 // このブラウザに覚えさせる。保存できない環境(プライベートの窓の一部など)では、その場限りで効かせる
 const AUTO_RELOAD_KEY = "documentManager.aliasViewer.autoReload";
 const loadAutoReload = () => {
@@ -175,9 +175,11 @@ const saveAutoReload = (on) => {
 		// 覚えられないだけ。この画面では効く
 	}
 };
+let autoReload = false;
 const setAutoReload = (on) => {
-	autoReloadToggle.checked = on;
-	autoSwitch.classList.toggle("on", on);
+	autoReload = on;
+	autoSwitch.setAttribute("aria-pressed", String(on));
+	autoState.textContent = on ? "ON" : "OFF";
 };
 setAutoReload(loadAutoReload());
 
@@ -267,16 +269,17 @@ const checkForUpdate = async () => {
 		return;
 	}
 	if (result?.document == null || result.document.id === shownDocumentId) return;
-	if (autoReloadToggle.checked) {
+	if (autoReload) {
 		switchAutomatically(result.document);
 	} else {
 		announce(result.document);
 	}
 };
 
-// オンにしたとき、もう新しい版が出ていれば(帯を「あとで」で閉じていても)その場で切り替える
-autoReloadToggle.addEventListener("change", () => {
-	const on = autoReloadToggle.checked;
+// ON にしたとき、もう新しい版が出ていれば(帯を「あとで」で閉じていても)その場で切り替える
+// 押すたびに OFF / ON を入れ替える
+autoSwitch.addEventListener("click", () => {
+	const on = !autoReload;
 	setAutoReload(on);
 	saveAutoReload(on);
 	if (on) checkForUpdate();

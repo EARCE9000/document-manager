@@ -36,16 +36,16 @@
 	<button type="button" id="authLoginButton">ログインし直す</button>
 </div>
 <!--
-	文書を出す場所。右上に「自動で最新に切り替える」のスイッチを重ねる。
-	帯は文書の上の段に出すので、スイッチが帯のボタンに重なることはない
+	文書を出す場所。右上に「自動で最新に切り替える」のボタン(押すたびに OFF / ON)を重ねる。
+	帯は文書の上の段に出すので、このボタンが帯のボタンに重なることはない
 -->
 <div id="stage">
 	<iframe id="content" sandbox="allow-same-origin" title="文書の内容"></iframe>
 	<div id="autoPanel" hidden>
-		<label id="autoSwitch" title="オンにすると、新しい版が出たときに知らせずにすぐ切り替えます(読んでいた位置は保ちます)。この設定はこのブラウザに覚えさせます">
-			<input type="checkbox" id="autoReloadToggle" role="switch">
+		<button type="button" id="autoSwitch" aria-pressed="false" title="押すたびに OFF / ON が切り替わります。ON にすると、新しい版が出たときに知らせずにすぐ切り替えます(読んでいた位置は保ちます)。この設定はこのブラウザに覚えさせます">
 			<span>自動で最新に切り替える</span>
-		</label>
+			<span id="autoState">OFF</span>
+		</button>
 		<div id="autoNotice" role="status" hidden></div>
 	</div>
 </div>
