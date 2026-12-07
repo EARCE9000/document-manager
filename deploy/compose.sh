@@ -42,7 +42,9 @@ fi
 
 # 起動に最低限必要なもの。足りないまま起動すると、ログインできない・再起動のたびに
 # 全員がログアウトされる等の分かりにくい障害になるため、ここで止める
-for name in OIDC_ISSUER OIDC_CLIENT_ID OIDC_REDIRECT_URI SESSION_SECRET DOCUMENT_MANAGER_IP; do
+# WEAVIATE_VERSION もここで求める。リポジトリに既定の版を置くと、git pull で版が変わったときに
+# 本番の Weaviate まで知らないうちに上がるため(compose.yml の weaviate の注)
+for name in OIDC_ISSUER OIDC_CLIENT_ID OIDC_REDIRECT_URI SESSION_SECRET DOCUMENT_MANAGER_IP WEAVIATE_VERSION; do
 	if [ -z "${!name:-}" ]; then
 		echo "${name} が未設定です。${ENV_FILE} を用意するか、環境変数として渡してください" >&2
 		echo "(ひな形: ${BASE_DIR}/compose.env.example)" >&2
@@ -65,7 +67,7 @@ SERVICES=(
 	"app|${APP_CONTAINER}|${DOCUMENT_MANAGER_IMAGE:-docker.io/earce9000/document-manager}:${DOCUMENT_MANAGER_TAG:-latest}"
 	"converter|${APP_CONTAINER}_converter|${DOCUMENT_MANAGER_CONVERTER_IMAGE:-docker.io/earce9000/document-manager-converter}:${DOCUMENT_MANAGER_CONVERTER_TAG:-latest}"
 	"pdf-converter|${APP_CONTAINER}_pdf_converter|${DOCUMENT_MANAGER_PDF_CONVERTER_IMAGE:-docker.io/earce9000/document-manager-pdf-converter}:${DOCUMENT_MANAGER_PDF_CONVERTER_TAG:-latest}"
-	"weaviate|${APP_CONTAINER}_weaviate|docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:-1.41.1}"
+	"weaviate|${APP_CONTAINER}_weaviate|docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION}"
 	"t2v-transformers|${APP_CONTAINER}_t2v|docker.io/semitechnologies/transformers-inference:${T2V_MODEL_TAG:-sentence-transformers-paraphrase-multilingual-mpnet-base-v2}"
 )
 

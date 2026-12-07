@@ -124,7 +124,8 @@ test("compose.sh: 確かめるサービスのイメージ名とコンテナ名�
 		const block = blockOf(new RegExp(`^ {2}${service}:\\s*$`)).join("\n");
 		assert.ok(block !== "", `compose.yml にサービス ${service} が無い`);
 		const inCompose = {
-			image: block.match(/^\s+image:\s*(\S+)\s*$/m)?.[1],
+			// ${VAR:?メッセージ}(無ければ止める)は、値としては ${VAR} と同じ。compose.sh は先に必須を確かめるので ${VAR} と書く
+			image: block.match(/^\s+image:\s*(\S.*?)\s*$/m)?.[1]?.replace(/\$\{(\w+):\?[^}]*\}/g, "${$1}"),
 			container: block.match(/^\s+container_name:\s*(\S+)\s*$/m)?.[1]
 		};
 		assert.equal(image, inCompose.image, `${service} のイメージ名(compose.sh / compose.yml)`);
@@ -144,22 +145,32 @@ test("compose.sh: compose.yml の image を持つサービスを、すべて確�
 	}
 });
 
-// Weaviate の版は、本番(deploy/compose.yml・compose.sh)・ひな形・開発用(docker-compose.yml)に書いてある。
-// 上げるときに 1 か所だけ残すと、本番と開発で違う版を試すことになる
-test("Weaviate の既定の版が、compose.yml・ひな形・開発用の docker-compose.yml で一致している", () => {
+// Weaviate の版は、本番では設定ファイル(compose.env)で必ず決める。compose.yml・compose.sh に既定の版を置くと、
+// git pull でその版が変わったとき、本番の Weaviate も知らないうちに上がる(minor を飛び越すと索引を読めなくなることがある)
+test("本番の Weaviate の版は、compose.yml・compose.sh に既定の版を置かず、設定ファイルで必須にしている", () => {
+	const image = blockOf(/^ {2}weaviate:\s*$/).join("\n").match(/^\s+image:\s*(\S.*?)\s*$/m)?.[1];
+	assert.ok(image, "compose.yml の weaviate に image が無い");
+	assert.match(image, /^docker\.io\/semitechnologies\/weaviate:\$\{WEAVIATE_VERSION:\?[^}]+\}$/,
+		"compose.yml の Weaviate の版は ${WEAVIATE_VERSION:?…}(無ければ止める)にする。既定の版を置かない");
+	const weaviate = composeShServices().find((s) => s.service === "weaviate");
+	assert.ok(weaviate, "compose.sh の SERVICES に weaviate が無い");
+	assert.equal(weaviate.image, "docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION}",
+		"compose.sh でも既定の版を置かない(置くと compose.yml と違う版を確かめることがある)");
+	const required = readRepo("deploy", "compose.sh").match(/^for name in ([^;]+); do$/m)?.[1].split(/\s+/) || [];
+	assert.ok(required.includes("WEAVIATE_VERSION"), "compose.sh が WEAVIATE_VERSION の無いまま起動してしまう");
+});
+
+// ひな形の版と、開発用(docker-compose.yml)の既定の版をそろえておく。1 か所だけ上げると、本番と開発で違う版を試すことになる
+test("Weaviate の版が、ひな形と開発用の docker-compose.yml で一致している", () => {
 	const pick = (text, re, where) => {
 		const m = text.match(re);
 		assert.ok(m, `${where} に Weaviate の版が見つからない`);
 		return m[1];
 	};
-	const inCompose = pick(composeText, /semitechnologies\/weaviate:\$\{WEAVIATE_VERSION:-([\d.]+)\}/, "deploy/compose.yml");
 	const inDev = pick(readRepo("docker-compose.yml"), /semitechnologies\/weaviate:\$\{WEAVIATE_VERSION:-([\d.]+)\}/, "docker-compose.yml");
-	const example = readRepo("deploy", "compose.env.example");
-	const inExample = pick(example, /^#\s*WEAVIATE_VERSION="([\d.]+)"/m, "deploy/compose.env.example");
-	const inExampleNote = pick(example, /compose\.yml に書いた版\(([\d.]+)\)/, "deploy/compose.env.example の注");
-	assert.equal(inDev, inCompose, `docker-compose.yml ${inDev} / compose.yml ${inCompose}`);
-	assert.equal(inExample, inCompose, `compose.env.example ${inExample} / compose.yml ${inCompose}`);
-	assert.equal(inExampleNote, inCompose, `compose.env.example の注 ${inExampleNote} / compose.yml ${inCompose}`);
+	const inExample = pick(readRepo("deploy", "compose.env.example"), /^WEAVIATE_VERSION="([\d.]+)"/m,
+		"deploy/compose.env.example(コメントにせず書く)");
+	assert.equal(inExample, inDev, `compose.env.example ${inExample} / docker-compose.yml ${inDev}`);
 });
 
 // ---- 版の表記(YYYYMMDD.HHMM) ----

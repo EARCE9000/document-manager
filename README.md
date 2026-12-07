@@ -657,7 +657,8 @@ CONVERTER=document_manager_pdf_converter ./deploy/check-converter-isolation.sh
 
 - **サイト固有の値(ドメイン・内部IP・データの場所・シークレット)はリポジトリに置かない**。`deploy/compose.env.example` をコピーしてサーバ上のGit管理外の場所(既定は `/etc/application-auth/document-manager.env`、権限は600)に置き、そこに書く。置き場所は `DOCUMENT_MANAGER_ENV` で変更できる
 - 既に `/etc/application-auth/*.sh` 等で `OIDC_*` を `export` している場合は、それを `source` してから `./deploy/compose.sh up` を呼んでもよい(環境変数が優先される)
-- 必須の値(`OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_REDIRECT_URI` / `SESSION_SECRET` / `DOCUMENT_MANAGER_IP`)が欠けている場合は起動せずにエラーを出す
+- 必須の値(`OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_REDIRECT_URI` / `SESSION_SECRET` / `DOCUMENT_MANAGER_IP` / `WEAVIATE_VERSION`)が欠けている場合は起動せずにエラーを出す
+- **Weaviate の版(`WEAVIATE_VERSION`)は設定ファイルに必ず書く**。`deploy/compose.yml` には既定の版を置いていないので、`git pull` してリポジトリ側の版の記述が変わっても、本番の Weaviate は上がらない。上げるときは設定ファイルの `WEAVIATE_VERSION` を書き換えて `./deploy/compose.sh up`(minor 版は 1 つずつ。飛び越すときは Weaviate のデータを空にして起こし、「全件を再索引」で作り直す)。以前の設定ファイルを使っている場合は、`WEAVIATE_VERSION="<いま動いている版>"` を書き足す(動いている版は `podman ps` のイメージのタグで分かる)
 - 切り戻したい場合はイメージのタグを指定する: `DOCUMENT_MANAGER_TAG=<日時タグ> ./deploy/compose.sh up`(日時タグは `20260923.1430` の形で、画面右下の Ver. 表示と同じ値。以前に作られたイメージは `20260923_143000` の形のまま残っている)
 - SELinuxが有効(`getenforce` が `Enforcing`)なホストでは、ボリュームの `:z` が必要(compose.ymlには付けてある)
 - 外部ネットワーク(`application_network`)はcomposeでは作成しない(`external: true`)。既存のものをそのまま使うため、Apacheのリバースプロキシ設定は変更不要

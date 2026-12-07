@@ -135,10 +135,12 @@ services:
   # (公開すると匿名アクセス有効のまま外部から触れてしまうため)
   weaviate:
     # 版は決めておく(latest だと、入れ替えのたびに知らないうちに版が変わる。脆弱性の知らせと見比べる版も定まらない)。
-    # 上げるときは compose.env の WEAVIATE_VERSION で指定し、リリースノートで索引の移し替えの要否を確かめてから上げる。
+    # 版は compose.env の WEAVIATE_VERSION に必ず書く(ここに既定の版を置かない)。既定の版を置くと、git pull で
+    # このファイルの版が変わったとき、本番の Weaviate も知らないうちに上がる(minor を飛び越すと索引を読めなくなることがある)。
+    # 上げるときは、リリースノートで索引の移し替えの要否を確かめてから compose.env の WEAVIATE_VERSION を書き換える。
     # Weaviate は minor 版を 1 つずつ(各 minor の最後の版で)上げる決まり。飛び越すときは、WEAVIATE_DATA_DIR を空にして
     # 新しい版で起こし、管理の画面「ベクトル索引」の「全件を再索引」で作り直す(索引は文書から作り直せる)
-    image: docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:-1.41.1}
+    image: docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:?WEAVIATE_VERSIONを設定してください(例: 1.41.1)}
     container_name: ${DOCUMENT_MANAGER_CONTAINER:-document_manager}_weaviate
     restart: always
     logging:
