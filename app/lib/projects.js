@@ -5,7 +5,13 @@
  *
  * 1文書は複数のプロジェクトに登録できるが、1プロジェクト内では1箇所
  * (あるフォルダ、またはNULL=プロジェクト直下)にしか置けない。
- * フォルダ内の並び順はproject_documents.sort_orderで制御する。
+ *
+ * ---- 並び順 ----
+ * 同じ親(フォルダ、またはプロジェクト直下)の中では、フォルダ(project_folders.sort_order)と
+ * 文書(project_documents.sort_order)を**1 本の通し番号**で並べる。フォルダと文書を混ぜて並べられる
+ * (「このフォルダを読む前に読む資料」を、フォルダより上に置くため)。番号が同じときはフォルダを先にする。
+ * 以前はフォルダと文書で別々に 0 から数えていたので、起動時に一度だけ「フォルダ → 文書」の順で
+ * 付け直す(normalizeSiblingOrders。見た目は変わらない)。
  */
 
 const path = require("path");
@@ -58,10 +64,6 @@ const SQL_UPDATE_FOLDER_SORT_ORDER = `UPDATE project_folders SET sort_order = ? 
 const SQL_DELETE_FOLDER = `DELETE FROM project_folders WHERE id = ? AND project_id = ?`;
 const SQL_COUNT_SUBFOLDERS = `SELECT COUNT(*) AS c FROM project_folders WHERE parent_folder_id = ?`;
 const SQL_COUNT_DOCUMENTS_IN_FOLDER = `SELECT COUNT(*) AS c FROM project_documents WHERE project_id = ? AND folder_id = ?`;
-// parent_folder_id が NULL(プロジェクト直下)か否かで分岐する。SQLiteの `col IS ?`(null安全等価)は
-// Postgresでは構文エラーになるため、IS NULL / = ? に分けて両DB可搬にする
-const SQL_MAX_FOLDER_SORT_ORDER_ROOT = `SELECT MAX(sort_order) AS "maxOrder" FROM project_folders WHERE project_id = ? AND parent_folder_id IS NULL`;
-const SQL_MAX_FOLDER_SORT_ORDER_CHILD = `SELECT MAX(sort_order) AS "maxOrder" FROM project_folders WHERE project_id = ? AND parent_folder_id = ?`;
 
 // documentsとLEFT JOINしてプレビューに必要な情報も一緒に返す。文書がアーカイブ(論理削除)されて
 // いても、ツリー側でファイル名の表示だけでなくプレビュー表示までできるようにするため
@@ -84,10 +86,15 @@ const SQL_UPSERT_PLACEMENT = `
 const SQL_DELETE_PLACEMENT = `DELETE FROM project_documents WHERE project_id = ? AND document_id = ?`;
 const SQL_LIST_PLACEMENTS_BY_DOCUMENT = `SELECT project_id FROM project_documents WHERE document_id = ?`;
 const SQL_TRANSFER_PLACEMENT = `UPDATE project_documents SET document_id = ? WHERE project_id = ? AND document_id = ?`;
-// folder_id が NULL(プロジェクト直下)か否かで分岐する(上記と同じ理由で両DB可搬にする)
-const SQL_MAX_DOCUMENT_SORT_ORDER_ROOT = `SELECT MAX(sort_order) AS "maxOrder" FROM project_documents WHERE project_id = ? AND folder_id IS NULL`;
-const SQL_MAX_DOCUMENT_SORT_ORDER_FOLDER = `SELECT MAX(sort_order) AS "maxOrder" FROM project_documents WHERE project_id = ? AND folder_id = ?`;
 const SQL_UPDATE_DOCUMENT_SORT_ORDER = `UPDATE project_documents SET sort_order = ? WHERE project_id = ? AND document_id = ?`;
+// 同じ親の中のフォルダと文書(並び順を 1 本にするため、両方を取る)。
+// 親が NULL(プロジェクト直下)か否かで分ける(SQLite の `col IS ?` は Postgres では構文エラーになるため、IS NULL / = ? に分けて両DB可搬にする)
+const SQL_SIBLING_FOLDERS_ROOT = `SELECT id, sort_order, created_at FROM project_folders WHERE project_id = ? AND parent_folder_id IS NULL`;
+const SQL_SIBLING_FOLDERS_CHILD = `SELECT id, sort_order, created_at FROM project_folders WHERE project_id = ? AND parent_folder_id = ?`;
+const SQL_SIBLING_DOCUMENTS_ROOT = `SELECT document_id AS id, sort_order, added_at AS created_at FROM project_documents WHERE project_id = ? AND folder_id IS NULL`;
+const SQL_SIBLING_DOCUMENTS_FOLDER = `SELECT document_id AS id, sort_order, added_at AS created_at FROM project_documents WHERE project_id = ? AND folder_id = ?`;
+const SQL_ALL_FOLDER_PARENTS = `SELECT DISTINCT project_id, parent_folder_id AS parent_id FROM project_folders`;
+const SQL_ALL_DOCUMENT_PARENTS = `SELECT DISTINCT project_id, folder_id AS parent_id FROM project_documents`;
 const SQL_UPDATE_DOCUMENT_NOTE = `UPDATE project_documents SET note = ? WHERE project_id = ? AND document_id = ?`;
 
 // おしながきの説明書きの上限。1件ずつがツリー取得の応答すべてに載るため、長文は持たせない
@@ -142,6 +149,73 @@ const toDocumentPlacementResponse = (row) => ({
 	modified: row.uploaded_at ?? null,
 	archived: row.deleted_at != null
 });
+
+// ---------------------------------------------------------------- 同じ親の中の並び順(フォルダと文書を 1 本で)
+
+/** 並べる順の比べ方。番号 → (同じなら)フォルダが先 → 作った・置いた順 */
+const compareSiblings = (a, b) => (a.sortOrder - b.sortOrder)
+	|| ((a.type === "folder" ? 0 : 1) - (b.type === "folder" ? 0 : 1))
+	|| String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""));
+
+/**
+ * 同じ親の中のフォルダと文書を、いまの並び順で返す([{type: "folder"|"document", id, sortOrder, createdAt}])
+ * @param {object} db ds か、トランザクションの tx
+ */
+const loadSiblings = async (db, projectId, parentFolderId) => {
+	const folders = parentFolderId == null
+		? await db.all(SQL_SIBLING_FOLDERS_ROOT, [projectId])
+		: await db.all(SQL_SIBLING_FOLDERS_CHILD, [projectId, parentFolderId]);
+	const documents = parentFolderId == null
+		? await db.all(SQL_SIBLING_DOCUMENTS_ROOT, [projectId])
+		: await db.all(SQL_SIBLING_DOCUMENTS_FOLDER, [projectId, parentFolderId]);
+	return [
+		...folders.map((row) => ({type: "folder", id: row.id, sortOrder: Number(row.sort_order ?? 0), createdAt: row.created_at})),
+		...documents.map((row) => ({type: "document", id: row.id, sortOrder: Number(row.sort_order ?? 0), createdAt: row.created_at}))
+	].sort(compareSiblings);
+};
+
+/** 渡した順に 0 から番号を付け直す(変わったものだけ書く) */
+const writeSiblingOrder = async (tx, projectId, list) => {
+	for (let index = 0; index < list.length; index++) {
+		const item = list[index];
+		if (item.sortOrder === index) continue;
+		if (item.type === "folder") await tx.run(SQL_UPDATE_FOLDER_SORT_ORDER, [index, item.id, projectId]);
+		else await tx.run(SQL_UPDATE_DOCUMENT_SORT_ORDER, [index, projectId, item.id]);
+	}
+};
+
+/** 同じ親の中で、次に足す物の番号(フォルダと文書の両方の後ろ) */
+const nextSiblingOrder = async (projectId, parentFolderId) => {
+	const siblings = await loadSiblings(ds, projectId, parentFolderId);
+	return siblings.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
+};
+
+const NORMALIZED_KEY = "projects.siblingOrder.unified";
+
+/**
+ * 以前のデータ(フォルダと文書で別々に 0 から数えていた)を、1 本の通し番号に付け直す。起動時に呼ぶ。
+ * 親ごとに「フォルダ(いまの順)→ 文書(いまの順)」の順で番号を付けるので、ツリーの見た目は変わらない。
+ * 一度済ませたら app_settings に印を付け、二度目からは何もしない(利用者が混ぜて並べた順を崩さないため)。
+ * @returns {Promise<boolean>} 付け直したら true
+ */
+module.exports.normalizeSiblingOrders = async () => {
+	const AppSettings = require("./app-settings.js");
+	if ((await AppSettings.getValue(NORMALIZED_KEY))?.value === "1") return false;
+	await ds.transaction(async (tx) => {
+		const parents = new Map();
+		for (const row of [...await tx.all(SQL_ALL_FOLDER_PARENTS), ...await tx.all(SQL_ALL_DOCUMENT_PARENTS)]) {
+			parents.set(`${row.project_id}\u0000${row.parent_id ?? ""}`, {projectId: row.project_id, parentId: row.parent_id ?? null});
+		}
+		for (const {projectId, parentId} of parents.values()) {
+			const siblings = await loadSiblings(tx, projectId, parentId);
+			const byType = (type) => siblings.filter((item) => item.type === type);
+			await writeSiblingOrder(tx, projectId, [...byType("folder"), ...byType("document")]);
+		}
+	});
+	await AppSettings.setValue(NORMALIZED_KEY, "1", "system");
+	logger.info("project sibling orders normalized (folders and documents share one order)");
+	return true;
+};
 
 module.exports.listProjects = async () => (await ds.all(SQL_LIST_PROJECTS)).map(toProjectResponse);
 module.exports.listArchivedProjects = async () => (await ds.all(SQL_LIST_ARCHIVED_PROJECTS)).map(toProjectResponse);
@@ -261,10 +335,8 @@ module.exports.createFolder = async (projectId, name, parentFolderId, createdBy)
 		throw new Error("parent folder not found");
 	}
 	const id = crypto.randomUUID();
-	const maxRow = parentFolderId == null
-		? await ds.get(SQL_MAX_FOLDER_SORT_ORDER_ROOT, [projectId])
-		: await ds.get(SQL_MAX_FOLDER_SORT_ORDER_CHILD, [projectId, parentFolderId]);
-	const nextOrder = (maxRow.maxOrder ?? -1) + 1;
+	// 同じ親の中のいちばん後ろ(文書も含めた通し番号。上の「並び順」)
+	const nextOrder = await nextSiblingOrder(projectId, parentFolderId ?? null);
 	await ds.run(SQL_INSERT_FOLDER, {
 		id,
 		project_id: projectId,
@@ -313,10 +385,8 @@ module.exports.placeDocument = async (projectId, documentId, folderId, addedBy) 
 	if (folderId != null && (await ds.get(SQL_GET_FOLDER, [folderId, projectId])) == null) {
 		throw new Error("folder not found");
 	}
-	const maxRow = folderId == null
-		? await ds.get(SQL_MAX_DOCUMENT_SORT_ORDER_ROOT, [projectId])
-		: await ds.get(SQL_MAX_DOCUMENT_SORT_ORDER_FOLDER, [projectId, folderId]);
-	const nextOrder = (maxRow.maxOrder ?? -1) + 1;
+	// 移動先のいちばん後ろ(フォルダも含めた通し番号。上の「並び順」)
+	const nextOrder = await nextSiblingOrder(projectId, folderId ?? null);
 	await ds.run(SQL_UPSERT_PLACEMENT, {
 		project_id: projectId,
 		document_id: documentId,
@@ -358,44 +428,47 @@ module.exports.removeDocument = async (projectId, documentId) => {
 };
 
 /**
- * 1つのフォルダ(またはプロジェクト直下)内の文書の並び順を、渡された順番の通りに
- * 一括で書き換える(ドラッグによる並び替え用)。安全のため、指定されたdocumentIdが
- * 実際にそのproject+folderに属していないものはすべて無視する
+ * 同じ種類(フォルダだけ・文書だけ)の並びを付け直す(reorderFolders・reorderDocuments。ドラッグの並び替えや、
+ * おしながきの章立てを直す API・Skill の folder-reorder から使う)。その種類がいま占めている位置はそのままにして、
+ * 中身だけを渡した順に入れ替える(フォルダと文書を混ぜて並べた順を崩さない)。
+ * 渡さなかったものは、渡したものの後ろに、いまの順のまま残る。別の親のIDは無視する
  */
-/**
- * 同じ親を持つフォルダの並び順を、渡した配列の順に付け直す。
- *
- * おしながきでは**フォルダがそのまま章の順番**になるため、作成順に固定されたままだと
- * 人に渡す資料の章立てを直せない。文書の並び替えと同じ作法にしている。
- *
- * @param {?string} parentFolderId 省略・nullならプロジェクト直下のフォルダが対象
- */
-module.exports.reorderFolders = async (projectId, parentFolderId, folderIds) => {
+const reorderWithinType = async (projectId, parentFolderId, type, ids) => {
 	await ds.transaction(async (tx) => {
-		const rows = await tx.all(SQL_LIST_FOLDERS_BY_PROJECT, [projectId]);
-		// 指定した親の直下にあるものだけを動かす(別の階層のIDを混ぜられても無視する)
-		const siblings = new Set(rows
-			.filter((row) => (row.parent_folder_id ?? null) === (parentFolderId ?? null))
-			.map((row) => row.id));
-		let index = 0;
-		for (const folderId of folderIds) {
-			if (!siblings.has(folderId)) continue;
-			await tx.run(SQL_UPDATE_FOLDER_SORT_ORDER, [index, folderId, projectId]);
-			index++;
-		}
+		const siblings = await loadSiblings(tx, projectId, parentFolderId ?? null);
+		const ofType = siblings.filter((item) => item.type === type);
+		const byId = new Map(ofType.map((item) => [item.id, item]));
+		const listed = [...new Set(ids)].filter((id) => byId.has(id)).map((id) => byId.get(id));
+		const listedIds = new Set(listed.map((item) => item.id));
+		const reordered = [...listed, ...ofType.filter((item) => !listedIds.has(item.id))];
+		let next = 0;
+		const merged = siblings.map((item) => (item.type === type ? reordered[next++] : item));
+		await writeSiblingOrder(tx, projectId, merged);
 	});
 };
 
-module.exports.reorderDocuments = async (projectId, folderId, documentIds) => {
+module.exports.reorderFolders = (projectId, parentFolderId, folderIds) => reorderWithinType(projectId, parentFolderId, "folder", folderIds);
+
+module.exports.reorderDocuments = (projectId, folderId, documentIds) => reorderWithinType(projectId, folderId, "document", documentIds);
+
+/**
+ * 同じ親の中のフォルダと文書を、混ぜて並べ替える(ツリーの上へ・下へ。README のような資料をフォルダより上に置く)。
+ * items は [{type: "folder"|"document", id}] で、この順がそのまま並びになる。渡さなかったものは後ろに、いまの順のまま残る。
+ * 別の親の物・知らない物は無視する
+ */
+module.exports.reorderItems = async (projectId, parentFolderId, items) => {
 	await ds.transaction(async (tx) => {
-		const rows = await tx.all(SQL_LIST_DOCUMENTS_BY_PROJECT, [projectId]);
-		const current = rows.filter((row) => row.folder_id === (folderId ?? null));
-		const currentIds = new Set(current.map((row) => row.document_id));
-		let index = 0;
-		for (const documentId of documentIds) {
-			if (!currentIds.has(documentId)) continue;
-			await tx.run(SQL_UPDATE_DOCUMENT_SORT_ORDER, [index, projectId, documentId]);
-			index++;
+		const siblings = await loadSiblings(tx, projectId, parentFolderId ?? null);
+		const keyOf = (item) => `${item.type}:${item.id}`;
+		const byKey = new Map(siblings.map((item) => [keyOf(item), item]));
+		const listed = [];
+		const seen = new Set();
+		for (const item of items) {
+			const key = keyOf(item ?? {});
+			if (!byKey.has(key) || seen.has(key)) continue;
+			seen.add(key);
+			listed.push(byKey.get(key));
 		}
+		await writeSiblingOrder(tx, projectId, [...listed, ...siblings.filter((item) => !seen.has(keyOf(item)))]);
 	});
 };

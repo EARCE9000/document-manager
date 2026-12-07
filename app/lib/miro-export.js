@@ -395,16 +395,8 @@ const withAlias = async (row) => ({...row, alias: (await DocumentAliases.aliasOf
 /** プロジェクトの資料(おしながき順。アーカイブ済みは除く) */
 const projectDocuments = async (project) => {
 	const manifest = ProjectManifest.build(project, await Projects.getProjectTree(project.id));
-	const placements = [...manifest.rootDocuments];
-	const walk = (folders) => {
-		for (const folder of folders) {
-			placements.push(...folder.documents);
-			walk(folder.folders);
-		}
-	};
-	walk(manifest.folders);
 	const documents = [];
-	for (const placement of placements) {
+	for (const {doc: placement} of ProjectManifest.flattenDocuments(manifest)) {
 		const row = await ds.get(SQL_SELECT_DOCUMENT, [placement.documentId]);
 		if (row == null || row.deleted_at != null) continue;
 		documents.push(await withAlias(row));

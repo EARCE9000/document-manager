@@ -23,7 +23,7 @@ const folder = (id, name, extra = {}) => ({
 	id, name, parentFolderId: null, sortOrder: 0, note: null, ...extra
 });
 
-test("プロジェクト直下の資料が先に来て、そのあとフォルダが並び順どおりに続く", () => {
+test("直下の資料とフォルダは、それぞれの種類の中で並び順どおり", () => {
 	const tree = {
 		folders: [
 			folder("f2", "参考資料", {sortOrder: 1}),
@@ -75,7 +75,7 @@ test("入れ子のフォルダは深さを持って中に入る", () => {
 
 test("Markdownが章立てになり、説明書きが資料の後ろに付く", () => {
 	const tree = {
-		folders: [folder("f1", "要件", {note: "この案件で合意した範囲です。"})],
+		folders: [folder("f1", "要件", {sortOrder: 1, note: "この案件で合意した範囲です。"})],
 		documents: [
 			doc("d1", "表紙.md", {note: "最初に読んでください。"}),
 			doc("d2", "要件定義.docx", {folderId: "f1", note: "3章が今回の変更点。"}),
@@ -249,4 +249,95 @@ test("文書が見つからない行と、URLが決まらない資料には、�
 	assert.ok(markdown.includes("- **(この資料は見つかりません)**"), markdown);
 	assert.ok(markdown.includes("- **[ある.md]("), markdown);
 	assert.ok(markdown.includes("- **URLなし.md**"), markdown);
+});
+
+// ---- フォルダと資料を混ぜた並び(README をフォルダより上に置く) ----
+// 同じ親の中のフォルダと資料は 1 本の並び順を持つ(lib/projects.js)。おしながきもツリーと同じ順になること
+const mixedTree = {
+	folders: [
+		folder("f1", "要件", {sortOrder: 1}),
+		folder("f2", "設計", {sortOrder: 3}),
+		folder("f1a", "画面", {parentFolderId: "f1", sortOrder: 0})
+	],
+	documents: [
+		doc("readme", "README.md", {sortOrder: 0, note: "最初に読む"}),
+		doc("memo", "議事メモ.md", {sortOrder: 2}),
+		doc("tail", "付録.md", {sortOrder: 4}),
+		doc("in1", "要件の前書き.md", {folderId: "f1", sortOrder: 1}),
+		doc("in2", "画面一覧.xlsx", {folderId: "f1a", sortOrder: 0})
+	]
+};
+
+test("items は、資料とフォルダを混ぜた並び順を表す", () => {
+	const manifest = Manifest.build(project, mixedTree);
+	assert.deepEqual(manifest.items, [
+		{type: "document", documentId: "readme"},
+		{type: "folder", id: "f1"},
+		{type: "document", documentId: "memo"},
+		{type: "folder", id: "f2"},
+		{type: "document", documentId: "tail"}
+	]);
+	// 章の中も同じ規則(フォルダ 画面 が 0、資料 前書き が 1)
+	assert.deepEqual(manifest.folders[0].items, [{type: "folder", id: "f1a"}, {type: "document", documentId: "in1"}]);
+	// これまでの項目は種類ごとのまま残る(混ぜた順を知らない使い手が壊れない)
+	assert.deepEqual(manifest.rootDocuments.map((d) => d.documentId), ["readme", "memo", "tail"]);
+	assert.deepEqual(manifest.folders.map((f) => f.id), ["f1", "f2"]);
+});
+
+test("並び順の番号が同じなら、フォルダが先(並び順を 1 本にする前のデータと同じ見た目)", () => {
+	const manifest = Manifest.build(project, {
+		folders: [folder("f1", "要件", {sortOrder: 0})],
+		documents: [doc("d1", "表紙.md", {sortOrder: 0})]
+	});
+	assert.deepEqual(manifest.items.map((i) => i.type), ["folder", "document"]);
+});
+
+test("flattenDocuments は読む順に 1 列にし、入っているフォルダの並びも付ける", () => {
+	const flat = Manifest.flattenDocuments(Manifest.build(project, mixedTree));
+	assert.deepEqual(flat.map((p) => p.doc.documentId), ["readme", "in2", "in1", "memo", "tail"]);
+	assert.deepEqual(flat.map((p) => p.chain.map((f) => f.name).join("/")), ["", "要件/画面", "要件", "", ""]);
+});
+
+test("items の無い古い形でも、資料 → フォルダの順で読める", () => {
+	const legacy = {
+		rootDocuments: [doc("d1", "表紙.md")],
+		folders: [{id: "f1", name: "要件", depth: 1, documents: [doc("d2", "要件.md", {folderId: "f1"})], folders: []}]
+	};
+	assert.deepEqual(Manifest.flattenDocuments(legacy).map((p) => p.doc.documentId), ["d1", "d2"]);
+});
+
+test("Markdown: フォルダの後ろに来た資料は「(親 の続き)」の見出しの下に入る", () => {
+	const markdown = Manifest.toMarkdown(Manifest.build(project, mixedTree));
+	assert.equal(markdown, [
+		"# 受注管理の再構築 おしながき",
+		"",
+		"- **README.md** — 最初に読む",
+		"",
+		"## 要件",
+		"",
+		"### 画面",
+		"",
+		"- **画面一覧.xlsx**",
+		"",
+		"### (要件 の続き)",
+		"",
+		"- **要件の前書き.md**",
+		"",
+		"## (受注管理の再構築 の続き)",
+		"",
+		"- **議事メモ.md**",
+		"",
+		"## 設計",
+		"",
+		"## (受注管理の再構築 の続き)",
+		"",
+		"- **付録.md**",
+		""
+	].join("\n"));
+});
+
+test("Markdown: 章を切り出したときの続きの見出しは、その章の名前になる", () => {
+	const markdown = Manifest.toMarkdown(Manifest.build(project, mixedTree, {folderId: "f1"}));
+	assert.ok(markdown.includes("## 画面\n"), markdown);
+	assert.ok(markdown.includes("## (要件 の続き)\n\n- **要件の前書き.md**"), markdown);
 });

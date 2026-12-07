@@ -35,9 +35,9 @@ test.describe.serial("プロジェクトのおしながき", () => {
 		coverId = await upload(request, `cover-${Date.now()}.txt`, "表紙");
 		specId = await upload(request, `spec-${Date.now()}.txt`, "要件定義の本文");
 
-		folderId = (await (await request.post(`api/projects/${projectId}/folders`, {headers: rw, data: {name: "要件"}})).json()).id;
-
+		// 表紙を先に置いてからフォルダを作る(同じ親の中ではフォルダと資料が 1 本の並び順で、足した順に後ろへ付く)
 		await request.put(`api/projects/${projectId}/documents/${coverId}`, {headers: rw, data: {folderId: null}});
+		folderId = (await (await request.post(`api/projects/${projectId}/folders`, {headers: rw, data: {name: "要件"}})).json()).id;
 		await request.put(`api/projects/${projectId}/documents/${specId}`, {headers: rw, data: {folderId}});
 	});
 
@@ -62,8 +62,9 @@ test.describe.serial("プロジェクトのおしながき", () => {
 		expect(manifest.folders[0].note).toBe("この案件で合意した範囲です。");
 	});
 
-	test("おしながきは読む順(直下の資料→フォルダ)に並ぶ", async ({request}) => {
+	test("おしながきは読む順(ツリーと同じ順)に並ぶ", async ({request}) => {
 		const manifest = await (await request.get(`api/projects/${projectId}/manifest`, {headers: ro})).json();
+		expect(manifest.items).toEqual([{type: "document", documentId: coverId}, {type: "folder", id: folderId}]);
 		expect(manifest.rootDocuments.map((d) => d.documentId)).toEqual([coverId]);
 		expect(manifest.folders.map((f) => f.name)).toEqual(["要件"]);
 		expect(manifest.documentCount).toBe(2);
@@ -96,7 +97,7 @@ test.describe.serial("プロジェクトのおしながき", () => {
 		expect(md).toContain("## 要件");
 		expect(md).toContain("この案件で合意した範囲です。");
 		expect(md).toContain("3章が今回の変更点です。");
-		// 直下の資料が章より前に来る
+		// ツリーで章より前にある資料は、Markdown でも章より前に来る
 		expect(md.indexOf("cover-")).toBeLessThan(md.indexOf("## 要件"));
 	});
 

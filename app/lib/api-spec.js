@@ -237,7 +237,8 @@ const OPERATIONS = [
 	{
 		id: "getProjectManifest", method: "get", path: "/api/projects/:id/manifest", role: "readonly", tag: "プロジェクト",
 		summary: "おしながき(資料一覧と説明書き)",
-		description: "ツリーと同じ中身を、読む順(直下の資料→フォルダ)に並べ直したもの。フォルダが章立てになり、資料ごとに`note`(このプロジェクトでの位置づけ)が付く。`folderId`を付けるとその章から下だけを返す",
+		description: "ツリーと同じ中身を、読む順(ツリーと同じ順)に並べ直したもの。フォルダが章立てになり、資料ごとに`note`(このプロジェクトでの位置づけ)が付く。`folderId`を付けるとその章から下だけを返す。"
+			+ "同じ親の中ではフォルダと資料が混ざって並ぶので、**読む順は各階層の`items`**(`[{type: \"document\", documentId} | {type: \"folder\", id}]`)で表す。中身は同じ階層の`rootDocuments`(章の中は`documents`)と`folders`にある(この2つはそれぞれの種類の中での順)",
 		params: [{name: "folderId", in: "query", description: "この章から下だけを返す(省略時はプロジェクト全体)"}],
 		responses: {404: "プロジェクト、または指定したフォルダが無い"}
 	},
@@ -287,7 +288,7 @@ const OPERATIONS = [
 	{
 		id: "reorderFolders", method: "put", path: "/api/projects/:id/folders/reorder", role: "readwrite", tag: "プロジェクト",
 		summary: "フォルダの並び替え",
-		description: "同じ親を持つフォルダの順番を、渡した配列の順に付け直す。おしながきではフォルダがそのまま章の順番になる",
+		description: "同じ親を持つフォルダの順番を、渡した配列の順に付け直す。文書との前後(文書がフォルダより上にあるか)は変えず、フォルダのいた位置の中で入れ替える。フォルダと文書をまたいで並べるには`reorderProjectItems`を使う",
 		body: {schema: {type: "object", required: ["folderIds"], properties: {
 			parentFolderId: {type: "string", nullable: true}, folderIds: {type: "array", items: {type: "string"}}
 		}}},
@@ -296,8 +297,21 @@ const OPERATIONS = [
 	{
 		id: "reorderDocuments", method: "put", path: "/api/projects/:id/reorder", role: "readwrite", tag: "プロジェクト",
 		summary: "フォルダ内の文書の並び替え",
-		description: "渡した配列の順番どおりに並び替える",
+		description: "渡した配列の順番どおりに並び替える。フォルダとの前後は変えず、文書のいた位置の中で入れ替える",
 		body: {schema: {type: "object", required: ["documentIds"], properties: {folderId: {type: ["string", "null"]}, documentIds: {type: "array", items: {type: "string"}}}}}
+	},
+	{
+		id: "reorderProjectItems", method: "put", path: "/api/projects/:id/order", role: "readwrite", tag: "プロジェクト",
+		summary: "フォルダと文書をまたいだ並び替え",
+		description: "同じ親の中のフォルダと文書は 1 本の並び順を持つ。渡した配列の順番どおりに付け直す(配列に含めなかったものは、今の順のまま後ろに残る)。"
+			+ "README のような「先に読む資料」をフォルダより上に置くときに使う。おしながきの読む順もこの順になる。応答はツリー(`getProjectTree`と同じ形)",
+		body: {schema: {type: "object", required: ["items"], properties: {
+			parentFolderId: {type: ["string", "null"], description: "省略・nullでプロジェクト直下"},
+			items: {type: "array", items: {type: "object", required: ["type", "id"], properties: {
+				type: {type: "string", enum: ["folder", "document"]}, id: {type: "string", description: "フォルダID、または文書ID"}
+			}}}
+		}}},
+		responses: {400: "items の形が違う(type が folder・document 以外、id が文字列でない など)", 404: "プロジェクトが無い", 423: "プロジェクトが施錠されている"}
 	},
 	// ---- その他(ガイドには載せない)
 	{id: "getVersion", method: "get", path: "/api/version", role: "public", tag: "その他", summary: "アプリのバージョン(ビルド日付)", aiGuide: false},
@@ -1058,13 +1072,16 @@ const GUIDE_SECTIONS = [
 	{
 		title: "フォルダ内の文書・フォルダの並び替え", roleNote: ROLE_NOTES.readwrite,
 		entries: [
+			{id: "reorderProjectItems", trail: "JSONボディ: `{\"parentFolderId\": null, \"items\": [{\"type\": \"document\", \"id\": \"docId1\"}, {\"type\": \"folder\", \"id\": \"folderId1\"}, ...]}`"},
 			{id: "reorderDocuments", trail: "JSONボディ: `{\"folderId\": null, \"documentIds\": [\"docId1\", \"docId2\", ...]}`"},
 			{id: "reorderFolders", trail: "JSONボディ: `{\"parentFolderId\": null, \"folderIds\": [\"folderId1\", ...]}`"}
 		],
 		notes: [
-			"どちらも`folderId`/`parentFolderId`を省略・nullにするとプロジェクト直下が対象",
+			"同じ親の中のフォルダと文書は**1本の並び順**を持つ。README のような「先に読む資料」をフォルダより上に置くには `order` で混ぜて並べる",
+			"`reorderDocuments`・`reorderFolders` はその種類の中だけで入れ替える(フォルダと文書の前後は変わらない)",
+			"どれも`folderId`/`parentFolderId`を省略・nullにするとプロジェクト直下が対象",
 			"渡した配列の順番どおりに並び替える。配列に含めなかったものは後ろに残る",
-			"おしながき(上記)では**フォルダがそのまま章の順番**になるため、人に渡す前に章立てを整えるときに使う"
+			"おしながき(上記)の読む順はツリーの並びそのものなので、人に渡す前に章立てを整えるときに使う"
 		]
 	},
 	{
@@ -1078,7 +1095,7 @@ const GUIDE_SECTIONS = [
 	{
 		title: "プロジェクトのおしながき(資料一覧＋説明書き)",
 		entries: [
-			{id: "getProjectManifest", trail: "読む順(直下の資料→フォルダ)に並べ直した資料一覧。フォルダが章になる"},
+			{id: "getProjectManifest", trail: "読む順(ツリーと同じ順)に並べ直した資料一覧。フォルダが章になる。読む順は各階層の `items`(資料とフォルダが混ざる)"},
 			{id: "getProjectManifestMarkdown", trail: "同じ内容のMarkdown。議事録やメールにそのまま貼れる形"}
 		],
 		notes: [

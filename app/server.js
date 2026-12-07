@@ -5224,9 +5224,8 @@ app.get(BASE_URL_PATH + 'api/projects/:id/manifest.md', requireAuth, async (req,
 		let links = {};
 		if (req.query.links !== "0") {
 			const base = publicBaseUrl(req);
-			const everyDocument = (folders) => folders.flatMap((folder) => [...folder.documents, ...everyDocument(folder.folders)]);
 			const urls = new Map();
-			for (const doc of [...manifest.rootDocuments, ...everyDocument(manifest.folders)]) {
+			for (const {doc} of ProjectManifest.flattenDocuments(manifest)) {
 				if (doc.entryFile == null || urls.has(doc.documentId)) continue;
 				const alias = await DocumentAliases.aliasOf(doc.documentId);
 				urls.set(doc.documentId, alias != null
@@ -5538,6 +5537,37 @@ app.put(BASE_URL_PATH + 'api/projects/:id/reorder', requireAuth, requireWrite, a
 		res.status(200).json(await Projects.getProjectTree(req.params.id));
 	} catch (err) {
 		logger.error(err, "::api/projects/:id/reorder");
+		res.status(500).json({error: "Internal Error"});
+	}
+});
+
+/**
+ * 同じ親の中のフォルダと文書を、混ぜて並べ替える (admin/readwrite)。ツリーの上へ・下へが使う。
+ * body: {parentFolderId?, items: [{type: "folder"|"document", id}, ...]} (この配列順がそのまま並び順になる)
+ * README のような「このフォルダを読む前に読む資料」を、フォルダより上に置くためのもの(lib/projects.js の「並び順」)
+ */
+app.put(BASE_URL_PATH + 'api/projects/:id/order', requireAuth, requireWrite, async (req, res) => {
+	try {
+		setHTTPHeaders(res);
+		const project = await Projects.getProject(req.params.id);
+		if (project == null) {
+			res.status(404).json({error: "not found"});
+			return;
+		}
+		if (project.locked) {
+			respondProjectLocked(res);
+			return;
+		}
+		const items = req.body?.items;
+		if (!Array.isArray(items) || !items.every((item) => item != null && (item.type === "folder" || item.type === "document") && typeof item.id === "string")) {
+			res.status(400).json({error: "items は [{type: \"folder\" か \"document\", id}] の配列で指定してください"});
+			return;
+		}
+		await Projects.reorderItems(req.params.id, req.body.parentFolderId ?? null, items);
+		broadcastProjectsChanged();
+		res.status(200).json(await Projects.getProjectTree(req.params.id));
+	} catch (err) {
+		logger.error(err, "::api/projects/:id/order");
 		res.status(500).json({error: "Internal Error"});
 	}
 });
@@ -6237,6 +6267,13 @@ const main = async () => {
 		await DocumentAliases.backfill();
 	} catch (err) {
 		logger.error({err}, "::main:aliasBackfill");
+	}
+	// プロジェクトの並び順を、フォルダと文書で 1 本の通し番号にそろえる(一度だけ。見た目は変わらない。lib/projects.js の「並び順」)。
+	// 失敗しても起動は続ける(並びが混ざって見えることがあるだけで、資料は読める)
+	try {
+		await Projects.normalizeSiblingOrders();
+	} catch (err) {
+		logger.error({err}, "::main:normalizeSiblingOrders");
 	}
 
 	server.listen(LISTEN_PORT);

@@ -51,6 +51,84 @@ test("projects: 作成→フォルダ(root/child)→配置(root/folder)→ツリ
 	assert.equal(await Projects.getProject(proj.id), null, "削除後は取得できない");
 });
 
+// 同じ親の中のフォルダと文書は 1 本の並び順を持つ(README をフォルダより上に置けるように)
+const siblingOrder = async (projectId, parentFolderId) => {
+	const tree = await Projects.getProjectTree(projectId);
+	return [
+		...tree.folders.filter((f) => (f.parentFolderId ?? null) === parentFolderId).map((f) => ({key: `F:${f.name}`, sortOrder: f.sortOrder, folder: 0})),
+		...tree.documents.filter((d) => (d.folderId ?? null) === parentFolderId).map((d) => ({key: `D:${d.documentId}`, sortOrder: d.sortOrder, folder: 1}))
+	].sort((a, b) => (a.sortOrder - b.sortOrder) || (a.folder - b.folder)).map((item) => item.key);
+};
+
+test("projects: 足した順に、フォルダと文書をまたいで後ろへ付く", async () => {
+	const proj = await Projects.createProject("並び順", "tester");
+	await Projects.placeDocument(proj.id, "readme", null, "tester");
+	await Projects.createFolder(proj.id, "要件", null, "tester");
+	await Projects.placeDocument(proj.id, "memo", null, "tester");
+	assert.deepEqual(await siblingOrder(proj.id, null), ["D:readme", "F:要件", "D:memo"]);
+	await Projects.deleteProject(proj.id);
+});
+
+test("projects: reorderItems で、文書をフォルダより上へ動かせる", async () => {
+	const proj = await Projects.createProject("混ぜて並べる", "tester");
+	const f1 = await Projects.createFolder(proj.id, "要件", null, "tester");
+	const f2 = await Projects.createFolder(proj.id, "設計", null, "tester");
+	await Projects.placeDocument(proj.id, "readme", null, "tester");
+	await Projects.placeDocument(proj.id, "inner", f1.id, "tester");
+
+	await Projects.reorderItems(proj.id, null, [{type: "document", id: "readme"}, {type: "folder", id: f1.id}, {type: "folder", id: f2.id}]);
+	assert.deepEqual(await siblingOrder(proj.id, null), ["D:readme", "F:要件", "F:設計"]);
+
+	// 渡さなかったものは今の順のまま後ろへ。知らない ID・別の親の物・重複は無視する
+	await Projects.reorderItems(proj.id, null, [{type: "folder", id: f2.id}, {type: "document", id: "inner"}, {type: "folder", id: f2.id}, {type: "document", id: "nope"}]);
+	assert.deepEqual(await siblingOrder(proj.id, null), ["F:設計", "D:readme", "F:要件"]);
+	assert.deepEqual(await siblingOrder(proj.id, f1.id), ["D:inner"], "別の親の物は動かない");
+	await Projects.deleteProject(proj.id);
+});
+
+test("projects: 種類ごとの並び替え(reorderFolders / reorderDocuments)は、フォルダと文書の前後を保つ", async () => {
+	const proj = await Projects.createProject("前後を保つ", "tester");
+	await Projects.placeDocument(proj.id, "readme", null, "tester");
+	const f1 = await Projects.createFolder(proj.id, "要件", null, "tester");
+	await Projects.placeDocument(proj.id, "memo", null, "tester");
+	const f2 = await Projects.createFolder(proj.id, "設計", null, "tester");
+	assert.deepEqual(await siblingOrder(proj.id, null), ["D:readme", "F:要件", "D:memo", "F:設計"]);
+
+	await Projects.reorderFolders(proj.id, null, [f2.id, f1.id]);
+	assert.deepEqual(await siblingOrder(proj.id, null), ["D:readme", "F:設計", "D:memo", "F:要件"], "フォルダのいた位置の中で入れ替わる");
+	await Projects.reorderDocuments(proj.id, null, ["memo", "readme"]);
+	assert.deepEqual(await siblingOrder(proj.id, null), ["D:memo", "F:設計", "D:readme", "F:要件"], "文書のいた位置の中で入れ替わる");
+	await Projects.deleteProject(proj.id);
+});
+
+test("projects: normalizeSiblingOrders は以前の番号(種類ごとに 0 から)を、見た目を変えずに通し番号へ直し、二度目は何もしない", async () => {
+	const AppSettings = require("../app/lib/app-settings.js");
+	const proj = await Projects.createProject("以前のデータ", "tester");
+	const f1 = await Projects.createFolder(proj.id, "要件", null, "tester");
+	const f2 = await Projects.createFolder(proj.id, "設計", null, "tester");
+	await Projects.placeDocument(proj.id, "a", null, "tester");
+	await Projects.placeDocument(proj.id, "b", null, "tester");
+	// 以前の番号の付け方を再現する(フォルダ 0,1 / 文書 0,1)
+	await ds.run(`UPDATE project_folders SET sort_order = ? WHERE id = ?`, [0, f1.id]);
+	await ds.run(`UPDATE project_folders SET sort_order = ? WHERE id = ?`, [1, f2.id]);
+	await ds.run(`UPDATE project_documents SET sort_order = ? WHERE project_id = ? AND document_id = ?`, [0, proj.id, "a"]);
+	await ds.run(`UPDATE project_documents SET sort_order = ? WHERE project_id = ? AND document_id = ?`, [1, proj.id, "b"]);
+	await AppSettings.clear("projects.siblingOrder.unified", "tester");
+
+	assert.equal(await Projects.normalizeSiblingOrders(), true);
+	// 以前の見た目(フォルダ → 文書)のまま、番号が重ならない
+	const tree = await Projects.getProjectTree(proj.id);
+	const numbers = [...tree.folders.map((f) => f.sortOrder), ...tree.documents.map((d) => d.sortOrder)].sort();
+	assert.deepEqual(numbers, [0, 1, 2, 3]);
+	assert.deepEqual(await siblingOrder(proj.id, null), ["F:要件", "F:設計", "D:a", "D:b"]);
+
+	// 利用者が混ぜて並べた後に、もう一度呼んでも崩さない
+	await Projects.reorderItems(proj.id, null, [{type: "document", id: "b"}]);
+	assert.equal(await Projects.normalizeSiblingOrders(), false);
+	assert.deepEqual(await siblingOrder(proj.id, null), ["D:b", "F:要件", "F:設計", "D:a"]);
+	await Projects.deleteProject(proj.id);
+});
+
 test("projects: アーカイブ/復元/施錠/改名", async () => {
 	const proj = await Projects.createProject("p2", "tester");
 	assert.equal(await Projects.archiveProject(proj.id, "tester"), true);

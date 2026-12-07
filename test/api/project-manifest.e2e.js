@@ -59,9 +59,11 @@ test.describe.serial("おしながき(実ブラウザ)", () => {
 		await expect(page.locator("#manifestTitle")).toHaveText(`${PROJECT} おしながき`);
 		await expect(page.locator("#manifestSummary")).toHaveText("資料 2 件");
 
-		// 直下の資料が先、そのあとフォルダの章
-		await expect(page.locator(".manifestItemName").first()).toContainText(COVER);
-		await expect(page.locator(".manifestFolderName")).toHaveText("要件");
+		// ツリーと同じ順(フォルダを作った後に表紙を置いたので、章 → 表紙)
+		const top = page.locator("#manifestBody > .manifestFolder, #manifestBody > .manifestItem");
+		await expect(top).toHaveCount(2);
+		await expect(top.nth(0).locator(".manifestFolderName")).toHaveText("要件");
+		await expect(top.nth(1)).toContainText(COVER);
 		await expect(page.locator(".manifestFolder .manifestItemName")).toContainText(SPEC);
 
 		// ツリーは左に残っている(見ながら書けること)
@@ -157,12 +159,41 @@ test.describe.serial("おしながき(実ブラウザ)", () => {
 		await expect(page.locator("#manifestBody > .manifestNote").first()).toHaveText("この章だけ先に見てください。");
 	});
 
-	// おしながきではフォルダがそのまま章の順番になる
+	// README のような「先に読む資料」は、フォルダより上に置きたい。
+	// 同じ親の中のフォルダと資料は 1 本の並び順なので、上へ・下へで種類をまたいで入れ替わる
+	test("資料を上へ動かすと、フォルダより上に来て、おしながきもその順になる", async ({page}) => {
+		await openProject(page);
+		await page.click("#projectTreeTitle");
+		const top = page.locator("#manifestBody > .manifestFolder, #manifestBody > .manifestItem");
+		await expect(top.nth(1)).toContainText(COVER);
+
+		// 並べ替えは編集モードのときだけ(既定は表示モード)
+		await page.click("#projectEditToggleButton");
+		const coverRow = page.locator(".treeDocRow", {hasText: COVER});
+		await coverRow.hover();
+		await coverRow.locator(".treeDocUpButton").click();
+
+		// ツリーでも表紙がフォルダより上に来る
+		const rootRows = page.locator("#projectTreeList > ul > li");
+		await expect(rootRows.nth(0)).toContainText(COVER);
+		await expect(rootRows.nth(1)).toContainText("要件");
+		// 開いていたおしながきも取り直される
+		await expect(top.nth(0)).toContainText(COVER);
+		await expect(top.nth(1).locator(".manifestFolderName")).toHaveText("要件");
+
+		// 先頭では上へ押せない
+		const movedRow = page.locator(".treeDocRow", {hasText: COVER});
+		await movedRow.hover();
+		await expect(movedRow.locator(".treeDocUpButton")).toBeDisabled();
+	});
+
+	// おしながきではツリーの並びがそのまま章の順番になる
 	test("フォルダを上下に動かすと、おしながきの章の順番が変わる", async ({page, request}) => {
 		const projects = await (await request.get("api/projects", {headers: rw})).json();
 		const target = projects.find((p) => p.name === PROJECT);
 		await request.post(`api/projects/${target.id}/folders`, {headers: rw, data: {name: "参考"}});
 
+		// いまの並びは 表紙 → 要件 → 参考
 		await openProject(page);
 		await page.click("#projectTreeTitle");
 		const chapters = page.locator("#manifestBody > .manifestFolder > .manifestFolderName");
@@ -171,14 +202,21 @@ test.describe.serial("おしながき(実ブラウザ)", () => {
 		const chapterNames = () => chapters.allTextContents();
 		expect(await chapterNames()).toEqual(["要件", "参考"]);
 
-		// 並べ替えは編集モードのときだけ(既定は表示モード)
 		await page.click("#projectEditToggleButton");
 		// 「参考」を上へ(操作ボタンは行に乗せたときだけ出る)
 		const refRow = page.locator(".treeFolderRow", {hasText: "参考"});
 		await refRow.hover();
 		await refRow.locator(".treeFolderUpButton").click();
-		await expect(page.locator("#manifestBody > .manifestFolder > .manifestFolderName").first()).toHaveText("参考");
+		await expect(chapters.first()).toHaveText("参考");
 		expect(await chapterNames()).toEqual(["参考", "要件"]);
+
+		// もう一度上へ押すと、資料(表紙)もまたいで先頭へ
+		const again = page.locator(".treeFolderRow", {hasText: "参考"});
+		await again.hover();
+		await again.locator(".treeFolderUpButton").click();
+		const top = page.locator("#manifestBody > .manifestFolder, #manifestBody > .manifestItem");
+		await expect(top.nth(0).locator(".manifestFolderName")).toHaveText("参考");
+		await expect(top.nth(1)).toContainText(COVER);
 
 		// 先頭では上へ押せない(端で押しても何も起きない、が分かるように無効化する)
 		const movedRow = page.locator(".treeFolderRow", {hasText: "参考"});

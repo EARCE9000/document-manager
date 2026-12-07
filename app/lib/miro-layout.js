@@ -465,18 +465,8 @@ module.exports.loadInput = async (projectId) => {
 	const project = await Projects.getProject(projectId);
 	if (project == null) return null;
 	const manifest = ProjectManifest.build(project, await Projects.getProjectTree(projectId));
-	const placements = [];
-	for (const doc of manifest.rootDocuments) placements.push({doc, chain: []});
-	const walk = (folders, chain) => {
-		for (const folder of folders) {
-			const next = [...chain, folder];
-			for (const doc of folder.documents) placements.push({doc, chain: next});
-			walk(folder.folders, next);
-		}
-	};
-	walk(manifest.folders, []);
 	const documents = [];
-	for (const {doc, chain} of placements) {
+	for (const {doc, chain} of ProjectManifest.flattenDocuments(manifest)) {
 		if (doc.archived || doc.entryFile == null) continue;
 		const tags = (await ds.all(`SELECT tag FROM document_tags WHERE document_id = ? ORDER BY tag`, [doc.documentId])).map((r) => r.tag);
 		documents.push({

@@ -4344,6 +4344,21 @@ const manifestItemHtml = (doc) => {
 	</div>`;
 };
 
+// 階層の中身を、ツリーと同じ混ぜた並び(items)で描く。items が無い古い形なら資料 → フォルダの順
+// (並びの規則は lib/project-manifest.js の resolveItems と同じ)
+const manifestLevelHtml = (level) => {
+	const docs = level.rootDocuments ?? level.documents ?? [];
+	const folders = level.folders ?? [];
+	const items = level.items ?? [...docs.map((d) => ({type: "document", documentId: d.documentId})), ...folders.map((f) => ({type: "folder", id: f.id}))];
+	const docById = new Map(docs.map((d) => [d.documentId, d]));
+	const folderById = new Map(folders.map((f) => [f.id, f]));
+	return items.map((item) => {
+		if (item.type === "document" && docById.has(item.documentId)) return manifestItemHtml(docById.get(item.documentId));
+		if (item.type === "folder" && folderById.has(item.id)) return manifestFolderHtml(folderById.get(item.id));
+		return "";
+	}).join("");
+};
+
 const manifestFolderHtml = (folder) => {
 	const note = folder.note != null
 		? `<div class="manifestFolderNote manifestNote" data-kind="folder" data-id="${escapeHtml(folder.id)}">${escapeHtml(folder.note)}</div>`
@@ -4352,8 +4367,7 @@ const manifestFolderHtml = (folder) => {
 		<div class="manifestFolderName">${escapeHtml(folder.name)}</div>
 		${note}
 		<div class="manifestChildren">
-			${folder.documents.map(manifestItemHtml).join("")}
-			${folder.folders.map(manifestFolderHtml).join("")}
+			${manifestLevelHtml(folder)}
 		</div>
 	</div>`;
 };
@@ -4374,9 +4388,7 @@ const renderManifest = () => {
 	const folderNote = currentManifest.folderName == null ? "" : (currentManifest.folderNote != null
 		? `<div class="manifestFolderNote manifestNote" data-kind="folder" data-id="${escapeHtml(currentManifest.folderId)}">${escapeHtml(currentManifest.folderNote)}</div>`
 		: `<div class="manifestFolderNote manifestNote empty" data-kind="folder" data-id="${escapeHtml(currentManifest.folderId)}">説明を書く</div>`);
-	manifestBody.innerHTML = folderNote
-		+ currentManifest.rootDocuments.map(manifestItemHtml).join("")
-		+ currentManifest.folders.map(manifestFolderHtml).join("");
+	manifestBody.innerHTML = folderNote + manifestLevelHtml(currentManifest);
 };
 
 const loadManifest = async () => {
@@ -4729,23 +4741,27 @@ const reorderDropOnDoc = async (draggedId, folderKey, targetDocId, insertBefore)
 	await loadProjectTree();
 };
 
+/**
+ * 同じ親(parentKey。直下は "root")の中のフォルダと文書を、ツリーの並び順で返す。
+ * 番号が同じならフォルダが先、それも同じなら作った順(lib/projects.js の compareSiblings と同じ規則)
+ * @returns {{type: "folder"|"document", id: string, folder?: object, placement?: object}[]}
+ */
+const treeSiblings = (parentKey) => {
+	if (currentProjectTree == null) return [];
+	return [
+		...currentProjectTree.folders.filter((f) => (f.parentFolderId ?? "root") === parentKey)
+			.map((f) => ({type: "folder", id: f.id, folder: f, sortOrder: f.sortOrder ?? 0, at: f.createdAt ?? ""})),
+		...currentProjectTree.documents.filter((d) => (d.folderId ?? "root") === parentKey)
+			.map((d) => ({type: "document", id: d.documentId, placement: d, sortOrder: d.sortOrder ?? 0, at: d.addedAt ?? ""}))
+	].sort((a, b) => (a.sortOrder - b.sortOrder)
+		|| ((a.type === "folder" ? 0 : 1) - (b.type === "folder" ? 0 : 1))
+		|| String(a.at).localeCompare(String(b.at)));
+};
+
 // プロジェクトのフォルダ階層+文書配置(currentProjectTree)を左のツリーへ再描画する
 const renderProjectTree = () => {
 	projectTreeList.innerHTML = "";
 	if (currentProjectTree == null) return;
-
-	const foldersByParent = new Map();
-	for (const f of currentProjectTree.folders) {
-		const key = f.parentFolderId ?? "root";
-		if (!foldersByParent.has(key)) foldersByParent.set(key, []);
-		foldersByParent.get(key).push(f);
-	}
-	const docsByFolder = new Map();
-	for (const d of currentProjectTree.documents) {
-		const key = d.folderId ?? "root";
-		if (!docsByFolder.has(key)) docsByFolder.set(key, []);
-		docsByFolder.get(key).push(d);
-	}
 
 	const buildDocNode = (placement, parentKey, index, total) => {
 		// allDocuments(通常の文書一覧API)にはアーカイブ済み文書が含まれないため、そこに無ければ
@@ -4848,11 +4864,13 @@ const renderProjectTree = () => {
 	const buildList = (parentKey) => {
 		const ul = document.createElement("ul");
 		ul.className = "treeChildren";
-		const folders = foldersByParent.get(parentKey) || [];
-		const docs = docsByFolder.get(parentKey) || [];
-		folders.forEach((folder, idx) => ul.appendChild(buildFolderNode(folder, idx, folders.length)));
-		docs.forEach((placement, idx) => ul.appendChild(buildDocNode(placement, parentKey, idx, docs.length)));
-		if (folders.length === 0 && docs.length === 0) {
+		// フォルダと文書は同じ親の中で 1 本の並び順を持つ(README をフォルダより上に置けるように)。
+		// 上へ・下へは種類をまたいで隣と入れ替わるので、端の判定も混ぜた並びで行う
+		const siblings = treeSiblings(parentKey);
+		siblings.forEach((item, idx) => ul.appendChild(item.type === "folder"
+			? buildFolderNode(item.folder, idx, siblings.length)
+			: buildDocNode(item.placement, parentKey, idx, siblings.length)));
+		if (siblings.length === 0) {
 			const hint = document.createElement("li");
 			hint.className = "treeEmptyHint";
 			hint.textContent = "(空)";
@@ -4915,24 +4933,19 @@ const renderProjectTree = () => {
 				// 行のクリック(開閉＋おしながき)まで巻き込まないようにする
 				ev.stopPropagation();
 				if (btn.disabled) return;
-				moveFolderInParent(btn.dataset.folderId, btn.dataset.parentId || null, direction);
+				moveTreeItem("folder", btn.dataset.folderId, btn.dataset.parentId || null, direction);
 			});
 		});
 	}
-	projectTreeList.querySelectorAll(".treeDocUpButton").forEach((btn) => {
-		btn.addEventListener("click", (ev) => {
-			ev.stopPropagation();
-			if (btn.disabled) return;
-			moveDocumentInFolder(btn.dataset.documentId, btn.dataset.folderId || null, "up");
+	for (const [selector, direction] of [[".treeDocUpButton", "up"], [".treeDocDownButton", "down"]]) {
+		projectTreeList.querySelectorAll(selector).forEach((btn) => {
+			btn.addEventListener("click", (ev) => {
+				ev.stopPropagation();
+				if (btn.disabled) return;
+				moveTreeItem("document", btn.dataset.documentId, btn.dataset.folderId || null, direction);
+			});
 		});
-	});
-	projectTreeList.querySelectorAll(".treeDocDownButton").forEach((btn) => {
-		btn.addEventListener("click", (ev) => {
-			ev.stopPropagation();
-			if (btn.disabled) return;
-			moveDocumentInFolder(btn.dataset.documentId, btn.dataset.folderId || null, "down");
-		});
-	});
+	}
 };
 
 // フォルダが深くなると、1つずつ開け閉めするのが手間になる。
@@ -5020,49 +5033,28 @@ const removeDocumentFromProject = async (documentId) => {
 	await loadProjectTree();
 };
 
-// おしながきではフォルダがそのまま章の順番になるため、作成順のままにしておけない
-const moveFolderInParent = async (folderId, parentFolderId, direction) => {
-	const key = parentFolderId ?? "root";
-	const siblings = currentProjectTree.folders
-		.filter((f) => (f.parentFolderId ?? "root") === key)
-		.sort((a, b) => a.sortOrder - b.sortOrder)
-		.map((f) => f.id);
-	const i = siblings.indexOf(folderId);
+// おしながきではツリーの並びがそのまま読む順になるため、作成順のままにしておけない。
+// フォルダと文書は同じ親の中で 1 本の並び順なので、種類をまたいで隣と入れ替える
+// (README のような「先に読む資料」をフォルダより上へ持っていけるように)
+const moveTreeItem = async (type, id, parentFolderId, direction) => {
+	const siblings = treeSiblings(parentFolderId ?? "root").map((item) => ({type: item.type, id: item.id}));
+	const i = siblings.findIndex((item) => item.type === type && item.id === id);
 	if (i < 0) return;
 	const j = direction === "up" ? i - 1 : i + 1;
 	if (j < 0 || j >= siblings.length) return;
 	[siblings[i], siblings[j]] = [siblings[j], siblings[i]];
-	const res = await fetch(`./api/projects/${encodeURIComponent(currentProjectId)}/folders/reorder`, {
+	const res = await fetch(`./api/projects/${encodeURIComponent(currentProjectId)}/order`, {
 		method: "PUT",
 		headers: {"Content-Type": "application/json"},
-		body: JSON.stringify({parentFolderId, folderIds: siblings})
+		body: JSON.stringify({parentFolderId: parentFolderId ?? null, items: siblings})
 	});
 	if (res.status !== 200) {
 		alert((await res.json().catch(() => ({}))).error || "並び替えできませんでした");
 		return;
 	}
 	await loadProjectTree();
-	// 章の順番が変わるので、おしながきを開いていれば取り直す
+	// 読む順が変わるので、おしながきを開いていれば取り直す
 	if (manifestPane.classList.contains("visible")) await loadManifest();
-};
-
-const moveDocumentInFolder = async (documentId, folderId, direction) => {
-	const key = folderId ?? "root";
-	const siblings = currentProjectTree.documents
-		.filter((d) => (d.folderId ?? "root") === key)
-		.sort((a, b) => a.sortOrder - b.sortOrder)
-		.map((d) => d.documentId);
-	const i = siblings.indexOf(documentId);
-	if (i < 0) return;
-	const j = direction === "up" ? i - 1 : i + 1;
-	if (j < 0 || j >= siblings.length) return;
-	[siblings[i], siblings[j]] = [siblings[j], siblings[i]];
-	await fetch(`./api/projects/${encodeURIComponent(currentProjectId)}/reorder`, {
-		method: "PUT",
-		headers: {"Content-Type": "application/json"},
-		body: JSON.stringify({folderId, documentIds: siblings})
-	});
-	await loadProjectTree();
 };
 
 /**
