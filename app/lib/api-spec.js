@@ -54,6 +54,18 @@ const OPERATIONS = [
 		summary: "ベクトル索引の再実行(1文書)"
 	},
 	{
+		id: "vectorIndexReindexAll", method: "post", path: "/api/vector-index/reindex-all", role: "readwrite", tag: "ベクトル索引", vectorOnly: true,
+		summary: "全件を再索引(全文書を未処理へ戻し、サーバーが順に索引付けする)",
+		description: "待たずに返る。応答の`pending`は未処理の件数。進み具合は`GET /api/documents/vector-index/status`で見る(未処理は`status: null`)。途中で再起動しても、起動時に未処理の文書から続きを処理する",
+		aiGuide: false
+	},
+	{
+		id: "vectorIndexRetryFailed", method: "post", path: "/api/vector-index/retry-failed", role: "readwrite", tag: "ベクトル索引", vectorOnly: true,
+		summary: "失敗・未処理を再実行(失敗した文書を未処理へ戻し、サーバーが順に索引付けする)",
+		description: "待たずに返る。応答の`pending`は未処理の件数",
+		aiGuide: false
+	},
+	{
 		id: "uploadDocument", method: "post", path: "/api/documents", role: "readwrite", tag: "文書",
 		summary: "文書のアップロード(新規・新しい版)",
 		description: "`multipart/form-data`。実体は`uploadfile`。`previousId`を付けると既存文書の新しい版として登録し、旧版は自動的にアーカイブされ、タグとプロジェクトへの登録が新しい版へ引き継がれる",

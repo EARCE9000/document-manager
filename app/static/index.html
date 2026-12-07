@@ -6528,22 +6528,29 @@ const retryVectorIndex = async (id) => {
 	return result.status === "ok";
 };
 
-// 複数件をまとめて再索引する。逐次実行にしてWeaviate/推論サーバーへの同時リクエストが
-// 大量に飛ばないようにする(件数が多いと時間がかかる旨をボタンのテキストで示す)。
-// 完了後は「いつ・何件成功したか」を#vectorIndexRunStatusに表示する
-const retryVectorIndexMany = async (ids, button, runningLabel) => {
-	if (ids.length === 0) return;
+// まとめての再索引は、サーバーが対象を「未処理」にしてから上から順に処理する(待たずに返る)。
+// 対象は一覧に「未処理」として並び、処理が進むと「成功」に変わる(SSE の documents-changed で一覧を読み直す)。
+// ブラウザを閉じても、途中でサーバーが再起動しても続く(起動時に未処理の文書から続きを処理する)
+const queueVectorIndex = async (url, button) => {
 	button.disabled = true;
-	const originalLabel = button.textContent;
-	let successCount = 0;
-	for (let i = 0; i < ids.length; i++) {
-		button.textContent = `${runningLabel} (${i + 1}/${ids.length})`;
-		if (await retryVectorIndex(ids[i])) successCount++;
+	try {
+		const res = await fetch(url, {method: "POST"});
+		if (res.status !== 200) {
+			const body = await res.json().catch(() => ({}));
+			alert(body.error || "再索引を始められませんでした");
+		}
+	} finally {
+		button.disabled = false;
 	}
-	button.disabled = false;
-	button.textContent = originalLabel;
-	vectorIndexRunStatus.textContent = `最終実行: ${formatDateTime(new Date().toISOString())}(成功 ${successCount}/${ids.length}件)`;
 	await loadVectorIndexStatuses();
+};
+
+// 残りの件数。まとめての再索引の進み具合を、一覧を数えなくても分かるようにする
+const describeVectorIndexProgress = (documents) => {
+	const pending = documents.filter((doc) => doc.status == null).length;
+	const processing = documents.filter((doc) => doc.status === "processing").length;
+	if (pending + processing === 0) return "";
+	return `残り ${pending + processing} 件(処理中 ${processing}・未処理 ${pending})。上から順に索引付けしています(この画面を閉じても続きます)`;
 };
 
 const loadVectorIndexStatuses = async () => {
@@ -6565,6 +6572,8 @@ const loadVectorIndexStatuses = async () => {
 		vectorIndexList.innerHTML = "";
 		return;
 	}
+
+	vectorIndexRunStatus.textContent = describeVectorIndexProgress(documents);
 
 	// 失敗(error)・未処理(status未設定)・処理中(processing)は常に表示し、成功(ok)はトグルで表示/非表示を切り替える
 	const showAll = vectorIndexShowAllToggle.checked;
@@ -6594,28 +6603,28 @@ const loadVectorIndexStatuses = async () => {
 
 vectorIndexShowAllToggle.addEventListener("change", loadVectorIndexStatuses);
 
-// 失敗・未処理の文書だけを再実行する(成功済み・処理中は対象外。処理中の文書は既にバックグラウンドで
-// 再実行されているため二重に実行しても無駄なので除外する。表示中のフィルタに関わらず全件が対象)
+// 失敗した文書を未処理へ戻し、未処理の文書をサーバーが順に処理する(成功済み・処理中は対象外。
+// 表示中のフィルタに関わらず全件が対象)
 vectorIndexRetryFailedButton.addEventListener("click", async () => {
-	const ids = vectorIndexDocuments.filter((doc) => doc.status !== "ok" && doc.status !== "processing").map((doc) => doc.id);
-	if (ids.length === 0) {
+	if (!vectorIndexDocuments.some((doc) => doc.status === "error" || doc.status == null)) {
 		alert("索引付けに失敗・未処理の文書はありません。");
 		return;
 	}
-	await retryVectorIndexMany(ids, vectorIndexRetryFailedButton, "実行中");
+	await queueVectorIndex("./api/vector-index/retry-failed", vectorIndexRetryFailedButton);
 });
 
-// チャンク分割方法・埋め込みモデルの変更後などに、成功済みの文書も含めて全件作り直す
+// チャンク分割方法・埋め込みモデルの変更後や、Weaviate を空にしたあとに、成功済みの文書も含めて全件作り直す。
+// 全件を未処理にしてから順に処理するので、残りが一覧に並ぶ
 vectorIndexReindexAllButton.addEventListener("click", async () => {
-	const ids = vectorIndexDocuments.map((doc) => doc.id);
-	if (ids.length === 0) {
+	const count = vectorIndexDocuments.length;
+	if (count === 0) {
 		alert("対象の文書がありません。");
 		return;
 	}
-	if (!(await showConfirmDialog(`成功済みの文書も含め、全${ids.length}件のベクトル索引を作り直します。文書数によっては時間がかかりますがよろしいですか?`))) {
+	if (!(await showConfirmDialog(`成功済みの文書も含め、全${count}件を「未処理」にして、ベクトル索引を上から順に作り直します。文書数によっては時間がかかりますが(この画面を閉じても続きます)、よろしいですか?`))) {
 		return;
 	}
-	await retryVectorIndexMany(ids, vectorIndexReindexAllButton, "実行中");
+	await queueVectorIndex("./api/vector-index/reindex-all", vectorIndexReindexAllButton);
 });
 
 // チャンク分割設定(サイズ・オーバーラップ)。閲覧はrequireWrite全員、変更はadminロール限定

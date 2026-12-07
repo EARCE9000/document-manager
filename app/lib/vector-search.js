@@ -604,31 +604,129 @@ const getIndexedDocumentIds = async () => {
 	return ids;
 };
 
+// ---- 「未処理」の文書を順に索引付けする ----
+// 「全件を再索引」・起動時の差分の取り込み・「失敗・未処理を再実行」は、どれも対象を先に「未処理」(NULL)にしてから、
+// 未処理の文書をサーバーが上から順に処理する。こうしておくと、
+//  - 「ベクトル索引」画面に、残りの対象が全部並ぶ(処理が進むと「成功」に変わる)
+//  - ブラウザを閉じても続く。途中で再起動しても、起動時に未処理の文書から続きを処理する
+//    (処理中だった文書は recoverStaleProcessing が未処理へ戻すので、半端に入ったチャンクも作り直される)
+// 失敗(error)した文書は自動では繰り返さない(壊れた文書で起動のたびに失敗し続けないよう、人が再実行する)。
+// 並びは画面と同じ(entry_file 順)にし、画面の上から順に片付くようにする
+const SQL_SELECT_PENDING_DOCUMENT_IDS = `
+	SELECT id FROM documents WHERE deleted_at IS NULL AND vector_index_status IS NULL ORDER BY entry_file
+`;
+const SQL_SELECT_PENDING_DOCUMENT_FOR_INDEXING = `
+	SELECT id, content_text FROM documents WHERE id = ? AND deleted_at IS NULL AND vector_index_status IS NULL
+`;
+// 起動時: Weaviate に 1 つもチャンクが無いのに「成功」になっている文書(Weaviate を空にした等)を未処理へ戻す。
+// 本文の無い文書(画像等)はチャンクを作らないので対象にしない。最終成功の日時は残す
+const SQL_SELECT_INDEXED_CANDIDATES = `
+	SELECT id FROM documents
+	WHERE deleted_at IS NULL AND vector_index_status = 'ok' AND content_text IS NOT NULL AND TRIM(content_text) <> ''
+`;
+const SQL_MARK_PENDING = `
+	UPDATE documents SET vector_index_status = NULL, vector_index_error = NULL WHERE id = ? AND deleted_at IS NULL
+`;
+// 「全件を再索引」: 処理中の文書は、いま作り直している最中なので触らない(終われば成功/失敗になる)
+const SQL_MARK_ALL_PENDING = `
+	UPDATE documents SET vector_index_status = NULL, vector_index_error = NULL
+	WHERE deleted_at IS NULL AND (vector_index_status IS NULL OR vector_index_status <> 'processing')
+`;
+// 「失敗・未処理を再実行」: 失敗を未処理へ戻す(もとから未処理のものはそのまま)
+const SQL_MARK_FAILED_PENDING = `
+	UPDATE documents SET vector_index_status = NULL, vector_index_error = NULL WHERE deleted_at IS NULL AND vector_index_status = 'error'
+`;
+const SQL_COUNT_PENDING = `
+	SELECT COUNT(*) AS count FROM documents WHERE deleted_at IS NULL AND vector_index_status IS NULL
+`;
+
+// 未処理の文書を処理する係は 1 つだけにする(2 つ走ると同じ文書を取り合う)。
+// 走っている間に呼ばれたら、今の一巡が終わったあともう一巡する(その間に未処理へ戻された文書を拾う)
+let pendingWorker = null;
+let pendingRerun = false;
+const processPendingDocuments = () => {
+	if (!isEnabled()) {
+		return Promise.resolve();
+	}
+	if (pendingWorker != null) {
+		pendingRerun = true;
+		return pendingWorker;
+	}
+	pendingWorker = (async () => {
+		try {
+			do {
+				pendingRerun = false;
+				const ids = (await ds.all(SQL_SELECT_PENDING_DOCUMENT_IDS)).map((row) => row.id);
+				if (ids.length === 0) {
+					continue;
+				}
+				logger.info({count: ids.length}, "::processPendingDocuments: 未処理の文書を順に索引付けします");
+				for (const id of ids) {
+					// 待っている間に、アップロード直後の索引付けや個別の再実行で片付いた・アーカイブされた文書は飛ばす
+					const row = await ds.get(SQL_SELECT_PENDING_DOCUMENT_FOR_INDEXING, [id]);
+					if (row != null) {
+						await indexDocument(row.id, row.content_text);
+					}
+				}
+				logger.info({count: ids.length}, "::processPendingDocuments: 一巡しました");
+			} while (pendingRerun);
+		} catch (err) {
+			logger.error(err, "::processPendingDocuments");
+		} finally {
+			pendingWorker = null;
+		}
+	})();
+	return pendingWorker;
+};
+
+const countPending = async () => Number((await ds.get(SQL_COUNT_PENDING))?.count ?? 0);
+
 /**
- * サーバー起動時に呼ぶ差分バックフィル。db.jsのdocuments_ftsバックフィルと同じ考え方で、
- * 既にWeaviate側にチャンクが存在する文書はスキップし、まだ存在しない文書(=このベクトル検索
- * 機能を導入する前にアップロードされた文書)だけをindexDocument()で登録する。
- * documentsは{id, content_text}の配列(呼び出し元でアクティブな文書のみに絞り込むこと)。
- * サーバー起動をブロックしないよう、呼び出し元ではawaitせず非同期に流すことを想定している
+ * サーバー起動時に呼ぶ(recoverStaleProcessing の後)。Weaviate にチャンクが 1 つも無いのに「成功」の文書
+ * (このベクトル検索を入れる前からある文書・Weaviate のデータを空にした場合)を未処理へ戻し、
+ * 未処理の文書を順に索引付けする。サーバーの起動を止めないよう、呼び出し元では await しない
  */
-const backfillMissingDocuments = async (documents) => {
-	if (!isEnabled() || documents.length === 0) {
+const resumePendingIndexing = async () => {
+	if (!isEnabled()) {
 		return;
 	}
 	try {
 		const indexedIds = await getIndexedDocumentIds();
-		const targets = documents.filter((doc) => !indexedIds.has(doc.id));
-		if (targets.length === 0) {
-			return;
+		const missing = (await ds.all(SQL_SELECT_INDEXED_CANDIDATES)).filter((row) => !indexedIds.has(row.id));
+		for (const row of missing) {
+			await ds.run(SQL_MARK_PENDING, [row.id]);
 		}
-		logger.info({count: targets.length}, "::backfillMissingDocuments: 未登録の文書をベクトル検索インデックスへ登録します");
-		for (const doc of targets) {
-			await indexDocument(doc.id, doc.content_text);
+		if (missing.length > 0) {
+			logger.info({count: missing.length}, "::resumePendingIndexing: Weaviate に無い文書を未処理に戻しました");
+			onStatusChange();
 		}
-		logger.info({count: targets.length}, "::backfillMissingDocuments: 登録が完了しました");
 	} catch (err) {
-		logger.error(err, "::backfillMissingDocuments");
+		// Weaviate に届かなくても、もとから未処理の文書は処理しに行く(届かなければ、その文書が失敗になるだけ)
+		logger.error(err, "::resumePendingIndexing");
 	}
+	await processPendingDocuments();
+};
+
+/**
+ * 「全件を再索引」。アクティブな全文書を未処理へ戻し、順に索引付けする(待たずに返る)。
+ * 戻り値は、未処理になった件数(画面に出す)
+ */
+const queueReindexAll = async () => {
+	await ds.run(SQL_MARK_ALL_PENDING);
+	onStatusChange();
+	processPendingDocuments();
+	return countPending();
+};
+
+/**
+ * 「失敗・未処理を再実行」。失敗した文書を未処理へ戻し、未処理の文書を順に索引付けする(待たずに返る)。
+ * 戻り値は、未処理になった件数
+ */
+const queueRetryFailed = async () => {
+	await ds.run(SQL_MARK_FAILED_PENDING);
+	onStatusChange();
+	processPendingDocuments();
+	return countPending();
 };
 
 /**
@@ -684,7 +782,8 @@ const recoverStaleProcessing = async () => {
 };
 
 module.exports = {
-	isEnabled, indexDocument, removeDocument, search, chunkText, backfillMissingDocuments, listIndexStatuses, retryDocument,
+	isEnabled, indexDocument, removeDocument, search, chunkText, listIndexStatuses, retryDocument,
+	resumePendingIndexing, queueReindexAll, queueRetryFailed, processPendingDocuments,
 	getChunkSettings, updateChunkSettings, resetChunkSettings, setStatusChangeListener, recoverStaleProcessing,
 	getVectorizerSetting, updateVectorizerSetting, resetVectorizerSetting
 };

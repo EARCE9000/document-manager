@@ -1487,9 +1487,6 @@ const SQL_SELECT_ACTIVE_DOCUMENTS_BY_RENDER_STATUS = `
 // 値は限られているため、受け取った文字列をそのままSQLへ渡さず許可リストで確かめる
 const RENDER_STATUS_VALUES = ["ok", "pending", "failed"];
 
-// 起動時のベクトル検索バックフィル(過去にアップロードされた文書)用。VectorSearch側で
-// 既にWeaviateに登録済みの文書は除外されるため、ここではアクティブな文書を全件渡すだけでよい
-const SQL_SELECT_ACTIVE_DOCUMENTS_FOR_INDEXING = `SELECT id, content_text FROM documents WHERE deleted_at IS NULL`;
 
 // ファイル名・本文はFTS5(trigramトークナイザ)で部分一致検索する。日本語等CJKでも
 // 単語分割不要で高速だが、3文字未満のクエリはヒットしないためLIKEにフォールバックする
@@ -1927,6 +1924,42 @@ app.post(BASE_URL_PATH + 'api/documents/:id/vector-index/retry', requireAuth, re
 		res.status(200).json(result);
 	} catch (err) {
 		logger.error(err, "::api/documents/:id/vector-index/retry");
+		res.status(500).json({error: "Internal Error"});
+	}
+});
+
+/**
+ * 「全件を再索引」(要 admin/readwrite ロール)。アクティブな全文書を未処理へ戻し、サーバーが順に索引付けする。
+ * 待たずに返る(進み具合は status で見る)。ブラウザを閉じても、途中で再起動しても続く
+ */
+app.post(BASE_URL_PATH + 'api/vector-index/reindex-all', requireAuth, requireWrite, async (req, res) => {
+	try {
+		setHTTPHeaders(res);
+		if (!VectorSearch.isEnabled()) {
+			res.status(503).json({error: "ベクトル検索は設定されていません(WEAVIATE_URL未設定)"});
+			return;
+		}
+		res.status(200).json({pending: await VectorSearch.queueReindexAll()});
+	} catch (err) {
+		logger.error(err, "::api/vector-index/reindex-all");
+		res.status(500).json({error: "Internal Error"});
+	}
+});
+
+/**
+ * 「失敗・未処理を再実行」(要 admin/readwrite ロール)。失敗した文書を未処理へ戻し、
+ * 未処理の文書をサーバーが順に索引付けする。待たずに返る
+ */
+app.post(BASE_URL_PATH + 'api/vector-index/retry-failed', requireAuth, requireWrite, async (req, res) => {
+	try {
+		setHTTPHeaders(res);
+		if (!VectorSearch.isEnabled()) {
+			res.status(503).json({error: "ベクトル検索は設定されていません(WEAVIATE_URL未設定)"});
+			return;
+		}
+		res.status(200).json({pending: await VectorSearch.queueRetryFailed()});
+	} catch (err) {
+		logger.error(err, "::api/vector-index/retry-failed");
 		res.status(500).json({error: "Internal Error"});
 	}
 });
@@ -6288,12 +6321,10 @@ const main = async () => {
 	// 一度だけ簡易確認して結果をログに残す(問題があればerrorレベル)。起動は止めない
 	DbIntegrity.checkOnStartup();
 
-	// 過去にアップロードされた(このベクトル検索機能の導入前からある)文書を差分バックフィルする。
-	// サーバー起動をブロックしないよう非同期で流す。WEAVIATE_URL未設定時はisEnabled()の時点で
-	// 弾き、全文書のcontent_textを読み出すクエリ自体を実行しない(単体SQLiteモードと同じ動作にする)
-	if (VectorSearch.isEnabled()) {
-		VectorSearch.backfillMissingDocuments(await ds.all(SQL_SELECT_ACTIVE_DOCUMENTS_FOR_INDEXING));
-	}
+	// Weaviate に無い文書(このベクトル検索を入れる前からある文書・Weaviate を空にした場合)を未処理へ戻し、
+	// 未処理の文書を順に索引付けする(前回の途中で止まった「全件を再索引」の続きもここで拾う)。
+	// サーバー起動をブロックしないよう待たずに流す。WEAVIATE_URL未設定時は何もしない
+	VectorSearch.resumePendingIndexing();
 	// 体裁つき表示(PDF変換)の接続確認。繋がらなくてもアプリは動く(概要プレビューのみになる)ため、
 	// 起動を止めずにログだけ残す
 	if (OfficeRender.isEnabled()) {
