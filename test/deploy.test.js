@@ -100,6 +100,68 @@ test("既定のセッション寿命が、コードとcomposeとひな形で一�
 	assert.equal(inExample, inCode, `compose.env.example ${inExample}h / server.js ${inCode}h`);
 });
 
+// ---- compose.sh の確かめ(イメージの入れ替わり)----
+// compose.sh は、動いているコンテナのイメージIDを、compose.yml と同じ既定値で組み立てたイメージ名のIDと比べる。
+// 片方だけ版や名前を変えると、違うイメージと比べてしまい、入れ替わったかの確かめにならない
+// (古いまま「入れ替わった」と出る、または合っているのに作り直し続けて失敗する)
+const readRepo = (...p) => fs.readFileSync(path.join(__dirname, "..", ...p), "utf-8");
+const composeShServices = () => {
+	const text = readRepo("deploy", "compose.sh");
+	const block = text.match(/^SERVICES=\(\r?\n([\s\S]*?)^\)/m);
+	assert.ok(block, "deploy/compose.sh に SERVICES=( ... ) が見つからない");
+	return [...block[1].matchAll(/^\s*"([^|"]+)\|([^|"]+)\|([^"]+)"\s*$/gm)]
+		.map(([, service, container, image]) => ({service, container, image}));
+};
+// compose.sh は ${APP_CONTAINER} を使う(compose.yml の ${DOCUMENT_MANAGER_CONTAINER:-document_manager} と同じ値)
+const APP_CONTAINER_EXPR = "${DOCUMENT_MANAGER_CONTAINER:-document_manager}";
+
+test("compose.sh: 確かめるサービスのイメージ名とコンテナ名が、compose.yml と一致している", () => {
+	const services = composeShServices();
+	assert.ok(services.length > 0, "compose.sh の SERVICES からサービスを読めない");
+	assert.match(readRepo("deploy", "compose.sh"), /APP_CONTAINER="\$\{DOCUMENT_MANAGER_CONTAINER:-document_manager\}"/,
+		"compose.sh の APP_CONTAINER の既定値が compose.yml の container_name とずれている");
+	for (const {service, container, image} of services) {
+		const block = blockOf(new RegExp(`^ {2}${service}:\\s*$`)).join("\n");
+		assert.ok(block !== "", `compose.yml にサービス ${service} が無い`);
+		const inCompose = {
+			image: block.match(/^\s+image:\s*(\S+)\s*$/m)?.[1],
+			container: block.match(/^\s+container_name:\s*(\S+)\s*$/m)?.[1]
+		};
+		assert.equal(image, inCompose.image, `${service} のイメージ名(compose.sh / compose.yml)`);
+		assert.equal(container.replace("${APP_CONTAINER}", APP_CONTAINER_EXPR), inCompose.container,
+			`${service} のコンテナ名(compose.sh / compose.yml)`);
+	}
+});
+
+test("compose.sh: compose.yml の image を持つサービスを、すべて確かめている", () => {
+	const checked = new Set(composeShServices().map((s) => s.service));
+	const services = blockOf(/^services:\s*$/)
+		.map((line) => line.match(/^ {2}([a-z0-9-]+):\s*$/)?.[1])
+		.filter((name) => name != null && /^\s+image:/m.test(blockOf(new RegExp(`^ {2}${name}:\\s*$`)).join("\n")));
+	assert.ok(services.length > 0, "compose.yml からサービスを読めない");
+	for (const name of services) {
+		assert.ok(checked.has(name), `compose.sh の SERVICES に ${name} が無い(入れ替わったかを確かめない)`);
+	}
+});
+
+// Weaviate の版は、本番(deploy/compose.yml・compose.sh)・ひな形・開発用(docker-compose.yml)に書いてある。
+// 上げるときに 1 か所だけ残すと、本番と開発で違う版を試すことになる
+test("Weaviate の既定の版が、compose.yml・ひな形・開発用の docker-compose.yml で一致している", () => {
+	const pick = (text, re, where) => {
+		const m = text.match(re);
+		assert.ok(m, `${where} に Weaviate の版が見つからない`);
+		return m[1];
+	};
+	const inCompose = pick(composeText, /semitechnologies\/weaviate:\$\{WEAVIATE_VERSION:-([\d.]+)\}/, "deploy/compose.yml");
+	const inDev = pick(readRepo("docker-compose.yml"), /semitechnologies\/weaviate:\$\{WEAVIATE_VERSION:-([\d.]+)\}/, "docker-compose.yml");
+	const example = readRepo("deploy", "compose.env.example");
+	const inExample = pick(example, /^#\s*WEAVIATE_VERSION="([\d.]+)"/m, "deploy/compose.env.example");
+	const inExampleNote = pick(example, /compose\.yml に書いた版\(([\d.]+)\)/, "deploy/compose.env.example の注");
+	assert.equal(inDev, inCompose, `docker-compose.yml ${inDev} / compose.yml ${inCompose}`);
+	assert.equal(inExample, inCompose, `compose.env.example ${inExample} / compose.yml ${inCompose}`);
+	assert.equal(inExampleNote, inCompose, `compose.env.example の注 ${inExampleNote} / compose.yml ${inCompose}`);
+});
+
 // ---- 版の表記(YYYYMMDD.HHMM) ----
 // 版を決めているのはCI。ここが画面の表記とずれると、Ver. 表示を見てもどのイメージか分からなくなる
 const {displayVersion: shownVersion} = require("../app/lib/version.js");
