@@ -140,7 +140,7 @@ services:
     # 上げるときは、リリースノートで索引の移し替えの要否を確かめてから compose.env の WEAVIATE_VERSION を書き換える。
     # Weaviate は minor 版を 1 つずつ(各 minor の最後の版で)上げる決まり。飛び越すときは、WEAVIATE_DATA_DIR を空にして
     # 新しい版で起こし、管理の画面「ベクトル索引」の「全件を再索引」で作り直す(索引は文書から作り直せる)
-    image: docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:?WEAVIATE_VERSIONを設定してください(例: 1.41.1)}
+    image: docker.io/semitechnologies/weaviate:${WEAVIATE_VERSION:?WEAVIATE_VERSIONを設定してください(例 1.41.1)}
     container_name: ${DOCUMENT_MANAGER_CONTAINER:-document_manager}_weaviate
     restart: always
     logging:
@@ -193,6 +193,13 @@ networks:
     name: ${DOCUMENT_MANAGER_NETWORK:-application_network}
   # このスタック専用の内部ネットワーク(compose が作成する)
   document_manager_internal:
+    # アプリは application_network とこのネットワークの両方に居るので、外へ出る道(既定の経路)が 2 本できる。
+    # どちらも同じ重み(100)だと、コンテナを作り直したときの順番しだいでこちらが選ばれ、外(Google のログイン等)へ
+    # 出られずにアプリが起動できなくなる(実際に起きた)。こちらを重く(200)して、外へは必ず application_network から出す。
+    # Weaviate・推論サーバーはこのネットワークにしか居ないので、重さを変えても影響しない。
+    # 作成済みのネットワークには効かない。入れ替えるときは down → podman network rm → up(README「運用向けの構成」)
+    driver_opts:
+      metric: "200"
   # 変換サービス専用。internal: true によりインターネットへ出られない。
   # ここに居るのは app と converter だけで、Weaviate・推論サーバーには到達できない。
   # (podman-composeが internal に未対応の版では効かないため、下記コマンドで確認すること:

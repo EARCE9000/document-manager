@@ -68,6 +68,18 @@ test("compose: 変換専用ネットワークは外部へ出られない(interna
 		"internal: true が無いと、LibreOfficeが外部URLを取りに行けてしまう");
 });
 
+// アプリは application_network と内部用のネットワークの両方に居る。既定の経路の重みが同じだと、作り直した順番しだいで
+// 内部用のほうから外へ出ようとして、OIDC の設定を取りに行けずに起動できなくなる(実際に起きた)
+test("compose: アプリが外へ出る道は application_network にする(内部用のネットワークの経路を重くする)", () => {
+	const app = networksOf(blockOf(/^ {2}app:\s*$/));
+	assert.ok(app.includes("application_network") && app.includes("document_manager_internal"),
+		"アプリが両方のネットワークに居る前提が変わった。このテストを見直す");
+	const internal = blockOf(/^ {2}document_manager_internal:\s*$/).join("\n");
+	const metric = Number(internal.match(/^\s+metric:\s*"?(\d+)"?\s*$/m)?.[1]);
+	assert.ok(/^\s+driver_opts:\s*$/m.test(internal) && metric > 100,
+		"document_manager_internal の driver_opts に metric(既定の 100 より大きい値)が無い");
+});
+
 test("compose: アプリはconverterと通信できる", () => {
 	const app = blockOf(/^ {2}app:\s*$/);
 	assert.ok(networksOf(app).includes("document_manager_convert"), "アプリは変換専用ネットワークに参加する");
@@ -158,6 +170,12 @@ test("本番の Weaviate の版は、compose.yml・compose.sh に既定の版を
 		"compose.sh でも既定の版を置かない(置くと compose.yml と違う版を確かめることがある)");
 	const required = readRepo("deploy", "compose.sh").match(/^for name in ([^;]+); do$/m)?.[1].split(/\s+/) || [];
 	assert.ok(required.includes("WEAVIATE_VERSION"), "compose.sh が WEAVIATE_VERSION の無いまま起動してしまう");
+});
+
+// ${VAR:?メッセージ} のメッセージに「: 」を入れると、YAML が値の区切りと読み、compose.yml 全体が読めなくなる(実際に入れてしまった)
+test("compose.yml: 必須の値のメッセージに「: 」を入れていない(YAML として読めなくなる)", () => {
+	const broken = lines.filter((line) => !line.trimStart().startsWith("#") && /\$\{\w+:\?[^}]*: /.test(line));
+	assert.deepEqual(broken, [], "${VAR:?…} のメッセージから「: 」を外す");
 });
 
 // ひな形の版と、開発用(docker-compose.yml)の既定の版をそろえておく。1 か所だけ上げると、本番と開発で違う版を試すことになる
