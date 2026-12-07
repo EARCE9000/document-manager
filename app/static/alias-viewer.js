@@ -4,8 +4,13 @@
  * MIT Licensed
  *
  * Aliasは「いまの版」を指すが、**開いたままのページは古い版のまま**になる。
- * 読んでいる最中に差し替えると驚くので、**勝手には切り替えない**。
+ * 読んでいる最中に差し替えると驚くので、**既定では勝手に切り替えない**。
  * 上に帯を出して、押されたときだけ入れ替える。
+ *
+ * ただし、別の画面に出しておいて書き換えを追いかけたい使い方もある(AI が直していく文書を
+ * 横で見る、会議で映しておく)。そのため右上のスイッチで「自動で最新に切り替える」も選べる。
+ * オンのときは帯を出さずにすぐ入れ替え、読んでいた位置(全体の何割か)を保つ。
+ * 設定はこのブラウザに覚えさせる(共有リンクごとではない)。
  *
  * 文書の中身は信用できない入力なので、iframeから allow-scripts を外している
  * (配信側もCSPで止めている)。このファイルが外部スクリプトなのは、このページ自身を
@@ -102,6 +107,40 @@ const promoteLinks = () => {
 };
 
 content.addEventListener("load", promoteLinks);
+
+/**
+ * 枠の中の文書の、読んでいる位置(全体の何割まで下りているか)。
+ * 自動で切り替えたときに同じあたりへ戻すために使う。版が変わると長さも変わるので、
+ * 画素ではなく割合で持つ(末尾まで読んでいた人は、伸びた後も末尾にいられる)。
+ * 触れない・まだ出ていないときは null
+ */
+const readScrollRatio = () => {
+	try {
+		const scroller = content.contentDocument?.scrollingElement;
+		if (scroller == null) return null;
+		const max = scroller.scrollHeight - scroller.clientHeight;
+		return max > 0 ? scroller.scrollTop / max : 0;
+	} catch (err) {
+		return null;
+	}
+};
+
+// 次に読み込み終えた文書で戻す位置。戻したら空にする
+let pendingScrollRatio = null;
+
+content.addEventListener("load", () => {
+	const ratio = pendingScrollRatio;
+	pendingScrollRatio = null;
+	if (ratio == null || ratio <= 0) return;
+	try {
+		const scroller = content.contentDocument?.scrollingElement;
+		if (scroller == null) return;
+		scroller.scrollTop = ratio * Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+	} catch (err) {
+		// 別の出どころへ移った後。戻さない
+	}
+});
+
 const status = document.getElementById("status");
 const updateBar = document.getElementById("updateBar");
 const updateMessage = document.getElementById("updateMessage");
@@ -109,9 +148,38 @@ const reloadButton = document.getElementById("reloadButton");
 const dismissButton = document.getElementById("dismissButton");
 const authBar = document.getElementById("authBar");
 const authLoginButton = document.getElementById("authLoginButton");
+const autoPanel = document.getElementById("autoPanel");
+const autoSwitch = document.getElementById("autoSwitch");
+const autoReloadToggle = document.getElementById("autoReloadToggle");
+const autoNotice = document.getElementById("autoNotice");
 
 // いま出している版。これと指す先が食い違ったら、新しい版が出たということ
 let shownDocumentId = null;
+// いま出している枠で、読んでいる位置を保てるか(テキスト・HTML だけ。図は専用のビューアが描くので先頭から)
+let shownKeepsPosition = false;
+
+// ---- 自動で最新に切り替える(右上のスイッチ)----
+// このブラウザに覚えさせる。保存できない環境(プライベートの窓の一部など)では、その場限りで効かせる
+const AUTO_RELOAD_KEY = "documentManager.aliasViewer.autoReload";
+const loadAutoReload = () => {
+	try {
+		return window.localStorage.getItem(AUTO_RELOAD_KEY) === "1";
+	} catch (err) {
+		return false;
+	}
+};
+const saveAutoReload = (on) => {
+	try {
+		window.localStorage.setItem(AUTO_RELOAD_KEY, on ? "1" : "0");
+	} catch (err) {
+		// 覚えられないだけ。この画面では効く
+	}
+};
+const setAutoReload = (on) => {
+	autoReloadToggle.checked = on;
+	autoSwitch.classList.toggle("on", on);
+};
+setAutoReload(loadAutoReload());
 
 const setStatus = (text, failed) => {
 	status.textContent = text;
@@ -136,22 +204,45 @@ const resolveAlias = async () => {
 	return {status: res.status, document: res.status === 200 ? await res.json() : null};
 };
 
-const show = (document_) => {
+/**
+ * 版を出す。scrollRatio を渡すと、読み込み終えたところでその位置へ戻す
+ * (テキスト・HTML 同士のときだけ。図のビューアは自分で描くので先頭から)
+ */
+const show = (document_, {scrollRatio = null} = {}) => {
 	shownDocumentId = document_.id;
 	updateBar.hidden = true;
 	const frame = frameFor(document_);
+	const keepsPosition = frame.sandbox === INERT_SANDBOX;
+	pendingScrollRatio = (keepsPosition && shownKeepsPosition) ? scrollRatio : null;
+	shownKeepsPosition = keepsPosition;
 	content.setAttribute("sandbox", frame.sandbox);
 	content.src = frame.src;
 	window.document.title = `${document_.entryFile} - Document Manager`;
+	autoPanel.hidden = false;
 	setStatus("");
 };
 
-const announce = (document_) => {
-	// いつ・誰が上げたかまで出す。押すかどうかの判断材料になる
+// いつ・誰が上げたか。押すかどうかの判断材料になり、自動で変わったときも何に変わったかが分かる
+const describeVersion = (document_) => {
 	const when = new Date(document_.modified).toLocaleString("ja-JP");
 	const who = document_.uploadedBy ? ` ${document_.uploadedBy}` : "";
-	updateMessage.textContent = `新しい版があります(${when}${who})。`;
+	return `${when}${who}`;
+};
+
+const announce = (document_) => {
+	updateMessage.textContent = `新しい版があります(${describeVersion(document_)})。`;
 	updateBar.hidden = false;
+};
+
+// 自動で切り替えたことを数秒だけ知らせる。知らないうちに中身が変わったと思わせないため
+let autoNoticeTimer = null;
+const AUTO_NOTICE_MS = 5000;
+const switchAutomatically = (document_) => {
+	show(document_, {scrollRatio: readScrollRatio()});
+	autoNotice.textContent = `新しい版に切り替えました(${describeVersion(document_)})`;
+	autoNotice.hidden = false;
+	window.clearTimeout(autoNoticeTimer);
+	autoNoticeTimer = window.setTimeout(() => { autoNotice.hidden = true; }, AUTO_NOTICE_MS);
 };
 
 /**
@@ -176,8 +267,25 @@ const checkForUpdate = async () => {
 		return;
 	}
 	if (result?.document == null || result.document.id === shownDocumentId) return;
-	announce(result.document);
+	if (autoReloadToggle.checked) {
+		switchAutomatically(result.document);
+	} else {
+		announce(result.document);
+	}
 };
+
+// オンにしたとき、もう新しい版が出ていれば(帯を「あとで」で閉じていても)その場で切り替える
+autoReloadToggle.addEventListener("change", () => {
+	const on = autoReloadToggle.checked;
+	setAutoReload(on);
+	saveAutoReload(on);
+	if (on) checkForUpdate();
+});
+
+// 別のタブで切り替えたら、こちらもそろえる(同じブラウザに覚えさせている設定なので)
+window.addEventListener("storage", (event) => {
+	if (event.key === AUTO_RELOAD_KEY) setAutoReload(event.newValue === "1");
+});
 
 reloadButton.addEventListener("click", async () => {
 	const result = await resolveAlias().catch(() => null);

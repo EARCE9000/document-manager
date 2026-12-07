@@ -18,12 +18,70 @@ body {
 	font-family: "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
 }
 
-#content {
+#stage {
 	flex: 1;
+	position: relative;
+	min-height: 0;
+}
+#stage[hidden] { display: none; }
+
+#content {
+	display: block;
 	width: 100%;
+	height: 100%;
 	border: none;
 	background: #fff;
 }
+
+/*
+ * 「自動で最新に切り替える」のスイッチ。文書の右上に重なるので、ふだんは薄くしておき、
+ * 指を乗せたとき・オンのときだけはっきり出す。右端は文書のスクロールバーを避ける
+ */
+#autoPanel {
+	position: absolute;
+	top: 8px;
+	right: 24px;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 6px;
+	pointer-events: none;
+}
+#autoPanel[hidden] { display: none; }
+#autoSwitch {
+	pointer-events: auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 10px 3px 8px;
+	font-size: 12px;
+	color: #555;
+	background: rgba(255, 255, 255, 0.92);
+	border: 1px solid #d6d6d6;
+	border-radius: 999px;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+	cursor: pointer;
+	user-select: none;
+	opacity: 0.55;
+	transition: opacity 0.15s;
+}
+#autoSwitch:hover, #autoSwitch:focus-within, #autoSwitch.on { opacity: 1; }
+#autoSwitch.on { color: #1f6f43; border-color: #9fd3b4; background: rgba(240, 250, 244, 0.95); }
+#autoSwitch input { margin: 0; cursor: pointer; }
+
+/* 自動で切り替えたことの知らせ。数秒で消える。文書を押し下げないよう、重ねて出す */
+#autoNotice {
+	pointer-events: auto;
+	max-width: 420px;
+	padding: 6px 12px;
+	font-size: 12px;
+	color: #1f6f43;
+	background: #f0faf4;
+	border: 1px solid #9fd3b4;
+	border-radius: 6px;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+}
+#autoNotice[hidden] { display: none; }
 
 #updateBar, #authBar {
 	display: flex;
@@ -67,5 +125,5 @@ body {
 
 @media print {
 	/* 印刷するのは文書であって、この帯ではない */
-	#updateBar, #authBar, #status { display: none !important; }
+	#updateBar, #authBar, #status, #autoPanel { display: none !important; }
 }

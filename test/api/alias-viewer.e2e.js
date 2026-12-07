@@ -8,9 +8,12 @@
  * 包むページ(alias-viewer.html)を挟み、SSEで変更を受けて上に帯を出す。
  *
  * ここで守りたいのは次の3つ。
- *   - 勝手に切り替えないこと。読んでいる途中で中身が変わるほうが困る
+ *   - 既定では勝手に切り替えないこと。読んでいる途中で中身が変わるほうが困る
  *   - 押せば確かに新しい版に変わること(帯だけ出て変わらない、が最悪)
  *   - 包んでも、文書に仕込まれたスクリプトは動かないままであること
+ *
+ * 右上のスイッチで「自動で最新に切り替える」を選んだときは、帯を出さずに切り替え、
+ * 読んでいた位置を保つ(別の画面に出して書き換えを追いかける使い方のため)。
  *
  * 実行には Chromium が必要: `npx playwright install chromium`
  */
@@ -266,6 +269,82 @@ test.describe.serial("共有リンクで開いた文書(実ブラウザ)", () =>
 		await page.click("#authLoginButton");
 		const next = new URL((await toLogin).url()).searchParams.get("next");
 		expect(next, "ログイン後の戻り先が共有リンクになっていない").toBe(`/api/documents/alias/${v1.alias}/viewer`);
+	});
+
+	// ---- 自動で最新に切り替える(右上のスイッチ)----
+	// 既定は「切り替えない」のまま(上の各テストは、スイッチに触らずに帯の動きを確かめている)
+
+	test("スイッチは既定でオフ。オンにすると、開き直しても覚えている", async ({request, page}) => {
+		const v1 = await upload(request, `自動の設定${STAMP}.txt`, "本文");
+		await openShared(page, v1.alias);
+
+		const toggle = page.locator("#autoReloadToggle");
+		await expect(toggle).toBeVisible();
+		await expect(toggle, "既定で自動になっている(読んでいる途中で勝手に変わる)").not.toBeChecked();
+
+		await toggle.check();
+		await page.reload();
+		await expectWrapped(page, v1.alias);
+		await expect(page.locator("#autoReloadToggle"), "オンにしたのを覚えていない").toBeChecked();
+
+		// オフに戻せること(戻せないと、いつもの読み方に戻れない)
+		await page.locator("#autoReloadToggle").uncheck();
+		await page.reload();
+		await expect(page.locator("#autoReloadToggle")).not.toBeChecked();
+	});
+
+	test("オンのときは、帯を出さずに新しい版へ切り替え、切り替えたことを知らせる", async ({request, page}) => {
+		const v1 = await upload(request, `自動切替${STAMP}.txt`, "自動の前の本文");
+		await openShared(page, v1.alias);
+		await page.locator("#autoReloadToggle").check();
+
+		await upload(request, `自動切替${STAMP}.txt`, "自動の後の本文", v1.id);
+		await expect(page.frameLocator("#content").locator("body"), "オンなのに切り替わらない")
+			.toContainText("自動の後の本文", {timeout: 15000});
+		await expect(page.locator("#updateBar"), "自動で切り替えたのに帯が出ている").toBeHidden();
+		// 知らないうちに中身が変わったと思わせない
+		await expect(page.locator("#autoNotice")).toBeVisible();
+		await expect(page.locator("#autoNotice")).toContainText("新しい版に切り替えました");
+		// 数秒で消える(ずっと文書に重なっていない)
+		await expect(page.locator("#autoNotice")).toBeHidden({timeout: 10000});
+	});
+
+	// 追いかけて読むための機能なので、切り替わるたびに先頭へ戻されると使えない
+	test("自動で切り替えても、読んでいた位置を保つ", async ({request, page}) => {
+		const lines = (label) => Array.from({length: 400}, (_, i) => `${label} ${i + 1} 行目`).join("\n");
+		const v1 = await upload(request, `位置${STAMP}.txt`, lines("前の版"));
+		await openShared(page, v1.alias);
+		await page.locator("#autoReloadToggle").check();
+		await expect(page.frameLocator("#content").locator("body")).toContainText("前の版 400 行目");
+
+		// 半分ほど下りておく
+		const frame = page.frameLocator("#content");
+		const ratioOf = () => frame.locator("html").evaluate(() => {
+			const s = document.scrollingElement;
+			return s.scrollTop / (s.scrollHeight - s.clientHeight);
+		});
+		await frame.locator("html").evaluate(() => {
+			const s = document.scrollingElement;
+			s.scrollTop = (s.scrollHeight - s.clientHeight) / 2;
+		});
+		expect(await ratioOf()).toBeGreaterThan(0.4);
+
+		await upload(request, `位置${STAMP}.txt`, lines("次の版"), v1.id);
+		await expect(frame.locator("body")).toContainText("次の版 400 行目", {timeout: 15000});
+		await expect.poll(ratioOf, {message: "切り替えたら先頭に戻された"}).toBeGreaterThan(0.4);
+		expect(await ratioOf()).toBeLessThan(0.6);
+	});
+
+	test("帯が出ている間にオンにすると、その場で新しい版に切り替わる", async ({request, page}) => {
+		const v1 = await upload(request, `後からオン${STAMP}.txt`, "オンにする前の本文");
+		await openShared(page, v1.alias);
+		await upload(request, `後からオン${STAMP}.txt`, "オンにした後の本文", v1.id);
+		await expect(page.locator("#updateBar")).toBeVisible({timeout: 15000});
+
+		await page.locator("#autoReloadToggle").check();
+		await expect(page.frameLocator("#content").locator("body"), "オンにしても切り替わらない")
+			.toContainText("オンにした後の本文", {timeout: 15000});
+		await expect(page.locator("#updateBar")).toBeHidden();
 	});
 
 	test("無い共有リンクは、黙って白紙にせず案内を出す", async ({page}) => {
