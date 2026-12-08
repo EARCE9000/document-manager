@@ -5,7 +5,7 @@
  *
  * いちばん確かめたいのは配信のしかた。モックアップのJSは動かす必要がある一方で、
  * このアプリのAPIやcookieに手が届いてはいけない。そのために
- * `Content-Security-Policy: sandbox allow-scripts` を付けてオリジンを落としている
+ * `Content-Security-Policy: sandbox allow-scripts ...` を付けてオリジンを落としている
  * (docs/mockup.md)。ヘッダーが実際に付いていることと、URLで置き場所の外へ出られない
  * ことを確認する。
  *
@@ -107,6 +107,21 @@ test.describe.serial("モックアップ", () => {
 		expect(body.previewFile).toBe("preview.png");
 		// 本文は応答に載せない(AIの文脈を埋めないため)
 		expect(body.contentText).toBeUndefined();
+		// 囲いの中で使えない物を使っていなければ、warnings は付かない
+		expect(body.warnings).toBeUndefined();
+	});
+
+	test("囲いの中で使えない物(localStorage・新しいタブ等)を使っていれば、応答の warnings で伝える", async ({request}) => {
+		const zip = buildZip([
+			{name: "index.html", data: t('<html><body><a href="./docs.html" target="_blank">説明</a><script src="./app.js"></script></body></html>')},
+			{name: "app.js", data: t("localStorage.setItem('step', '1');")}
+		]);
+		const res = await upload(request, {zip, name: "warnings-mockup"});
+		expect(res.status()).toBe(200);
+		const body = await res.json();
+		expect(body.warnings.map((w) => w.code)).toEqual(["storage_unavailable", "new_tab_unavailable"]);
+		expect(body.warnings[0].files).toEqual(["app.js"]);
+		await request.delete(`api/mockups/${body.id}`, {headers: rw});
 	});
 
 	test("一覧に出て、中のHTMLのテキストで検索できる", async ({request}) => {
@@ -123,7 +138,14 @@ test.describe.serial("モックアップ", () => {
 		const base = await viewBase(request, mockupId);
 		const res = await request.get(`${base}/index.html`);
 		expect(res.status()).toBe(200);
-		expect(res.headers()["content-security-policy"]).toBe("sandbox allow-scripts");
+		const csp = res.headers()["content-security-policy"];
+		expect(csp).toBe("sandbox allow-scripts allow-forms allow-modals allow-downloads");
+		// オリジンを持たせる・新しいタブを開く権限は与えない(与えるとアプリのAPI・cookieに届く)
+		expect(csp).not.toContain("allow-same-origin");
+		expect(csp).not.toContain("allow-popups");
+		// オリジンを落としたページから自分のファイルを type="module"・fetch で読めるように
+		expect(res.headers()["access-control-allow-origin"]).toBe("*");
+		expect(res.headers()["access-control-allow-credentials"]).toBeUndefined();
 		expect(res.headers()["content-type"]).toContain("text/html");
 		expect(await res.text()).toContain("トップ");
 
@@ -131,7 +153,8 @@ test.describe.serial("モックアップ", () => {
 		const js = await request.get(`${base}/app.js`);
 		expect(js.status()).toBe(200);
 		expect(js.headers()["content-type"]).toContain("text/javascript");
-		expect(js.headers()["content-security-policy"]).toBe("sandbox allow-scripts");
+		expect(js.headers()["content-security-policy"]).toBe("sandbox allow-scripts allow-forms allow-modals allow-downloads");
+		expect(js.headers()["access-control-allow-origin"]).toBe("*");
 
 		const css = await request.get(`${base}/assets/style.css`);
 		expect(css.status()).toBe(200);

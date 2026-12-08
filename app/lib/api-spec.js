@@ -21,6 +21,17 @@ const ROLE_NOTES = {
 	admin: "要 admin ロール(APIキーからは実行不可)"
 };
 
+// モックアップの中で使えるもの・使えないもの(CSP sandbox の囲いの中で動くため)。
+// AI 向けの利用ガイドの「モックアップの登録」と、振る舞いの指示の両方で使う。
+// 実際の振る舞いは test/api/mockup-capabilities.e2e.js で確かめている(ずれたらそちらも直す)
+const MOCKUP_SANDBOX_NOTES = [
+	"**使えるもの**: 普通の`<script src>`・`<script type=\"module\">`(Vite等のビルド結果)・`fetch`/XHRで自分のファイル(JSON等)を読む・フォーム送信・`alert`/`confirm`・ファイルのダウンロード・`#`のハッシュや`history.pushState`での画面の切り替え・外部CDN",
+	"**使えないもの**(安全のため、オリジンを持たない囲いの中で動かしているため): `localStorage`・`sessionStorage`・IndexedDB・`document.cookie`(触れた時点でSecurityErrorになり、その後の処理が止まる。状態はJavaScriptの変数に持つ)、Web Worker・Service Worker、クリップボードへのコピー、ブラウザの新しいタブ(`target=\"_blank\"`・`window.open`は開かない。ページの中のタブか、同じタブで移るリンクにする)、このDocument ManagerのAPI",
+	"**パスは相対パスにする**(`./app.js` `../assets/style.css`)。`/`で始まるパスはモックアップの外を指すので読めない(Viteなら`vite.config`の`base: './'`)。画面の切り替えは`#`のハッシュにする(`pushState`で作ったURLは、再読み込みすると404になる)",
+	"開いたURLは一定時間(既定60分)で切れる。切れたら一覧から開き直す",
+	"登録の応答に`warnings`(使えない物を使っている箇所。`code`・`message`・`files`)が付いたら、その内容をユーザーに伝え、直して`previousId`で上げ直す"
+];
+
 /**
  * 全APIの一覧。path は Express と同じ `:param` 形式で書く(OpenAPIでは {param} に変換する)
  */
@@ -68,7 +79,7 @@ const OPERATIONS = [
 	{
 		id: "uploadDocument", method: "post", path: "/api/documents", role: "readwrite", tag: "文書",
 		summary: "文書のアップロード(新規・新しい版)",
-		description: "`multipart/form-data`。実体は`uploadfile`。`previousId`を付けると既存文書の新しい版として登録し、旧版は自動的にアーカイブされ、タグとプロジェクトへの登録が新しい版へ引き継がれる",
+		description: "`multipart/form-data`。実体は`uploadfile`。`previousId`を付けると既存文書の新しい版として登録し、旧版は自動的にアーカイブされ、タグとプロジェクトへの登録が新しい版へ引き継がれる。HTML・Markdown・MHTMLにJavaScript(`<script>`・onclick等)が入っていると、文書ではスクリプトが動かないため、応答に`warnings: [{code: \"script_ignored\", message}]`を付ける(登録は成功する)",
 		body: {
 			contentType: "multipart/form-data",
 			schema: {
@@ -349,7 +360,7 @@ const OPERATIONS = [
 	{
 		mockupOnly: true, id: "uploadMockup", method: "post", path: "/api/mockups", role: "readwrite", tag: "モックアップ",
 		summary: "モックアップの登録",
-		description: "`multipart/form-data`。`mockupfile`にビルド済み一式のZIP、`previewfile`に一覧へ出す画像(任意)。`previousId`を付けると新しい版として登録し、旧版はアーカイブされる。ZIPは展開して配信し、原本も保持する",
+		description: "`multipart/form-data`。`mockupfile`にビルド済み一式のZIP、`previewfile`に一覧へ出す画像(任意)。`previousId`を付けると新しい版として登録し、旧版はアーカイブされる。ZIPは展開して配信し、原本も保持する。モックアップは囲い(CSP sandbox)の中で動くため、使えない物(localStorage等・Worker・クリップボード・新しいタブ・`/`で始まるパス)を使っていると、応答に`warnings: [{code, message, files}]`を付ける(登録は成功する)",
 		body: {contentType: "multipart/form-data", schema: {
 			type: "object", required: ["mockupfile"],
 			properties: {
@@ -385,7 +396,7 @@ const OPERATIONS = [
 	{
 		mockupOnly: true, id: "viewMockupFile", method: "get", path: "/api/mockups/:id/view/:token/*", role: "public", tag: "モックアップ",
 		summary: "モックアップの中のファイルを配信(引換券で認可)",
-		description: "展開したファイルを返す。ここだけはスクリプトを止めず、代わりに`Content-Security-Policy: sandbox allow-scripts`でオリジンを落とす(このアプリのAPI・cookieには手が届かない)。ただしオリジンを落とすと副リソースの要求がクロスサイト扱いになりセッションcookieが届かないため、認証の代わりに`/view`で発行した引換券(そのモックアップ1件・短時間のみ有効)で認可する。券は認証できた利用者にしか発行されない。Content-Typeは固定表から引き、表に無い種類はダウンロード扱いにする",
+		description: "展開したファイルを返す。ここだけはスクリプトを止めず、代わりに`Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-downloads`でオリジンを落とす(このアプリのAPI・cookieには手が届かない。localStorage・Worker・新しいタブも使えない)。オリジンを落としたページから自分のファイルを`type=\"module\"`・`fetch`で読めるよう、`Access-Control-Allow-Origin: *`を付ける(cookieを伴わない応答なので権限は広がらない)。ただしオリジンを落とすと副リソースの要求がクロスサイト扱いになりセッションcookieが届かないため、認証の代わりに`/view`で発行した引換券(そのモックアップ1件・短時間のみ有効)で認可する。券は認証できた利用者にしか発行されない。Content-Typeは固定表から引き、表に無い種類はダウンロード扱いにする",
 		responses: {401: "引換券が無効・期限切れ(`/view`から開き直す)", 404: "モックアップもしくはファイルが無い"},
 		aiGuide: false
 	},
@@ -946,7 +957,8 @@ const GUIDE_SECTIONS = [
 			"`.drawio` は**そのままアップロードすればよい**。画面側が図をそのまま描画するため、プレビュー用の画像を作る必要はない(複数ページもそのまま扱える)",
 			"  - `previewfile` フィールドで画像(`.svg`/`.png`/`.jpg`/`.jpeg`)を添えることもできるが任意で、図を描画できなかったときの代替として使われるだけ。**画像を用意するためだけに図を書き出す必要はない**。`.drawio` 以外では無視される",
 			"既存文書の新しい版として登録する場合は `previousId` フィールドに旧版の文書IDを指定する(任意)。旧版は自動的にアーカイブされ、タグとプロジェクトの登録(フォルダ・並び順)が新しい版へ引き継がれる。応答の `previousId`/`nextId` で版同士のつながりが分かる",
-			"  - 指定した旧版が存在しなければ404、既に新しい版がある(最新版ではない)場合は409(応答の `nextId` が既存の新しい版)"
+			"  - 指定した旧版が存在しなければ404、既に新しい版がある(最新版ではない)場合は409(応答の `nextId` が既存の新しい版)",
+			"HTML・Markdown・MHTMLの文書では**JavaScriptは動かない**(プレビューでもPDFでも止めて表示する)。`<script>`やonclick等が入っていると、応答に `warnings`(`code: \"script_ignored\"`)が付く。付いたらユーザーに伝え、スクリプトを使わない形に直して上げ直す"
 		]
 	},
 	{
@@ -1161,7 +1173,7 @@ const GUIDE_SECTIONS = [
 		notes: [
 			"`multipart/form-data`、一式のZIPのフィールド名は `mockupfile`",
 			"**ZIPの直下に `index.html` を入れること**。これが入口になり、無いと表示できない",
-			"相対パス(`./app.js` `../assets/style.css`)はそのまま動く。外部CDNの参照も可",
+			...MOCKUP_SANDBOX_NOTES,
 			"`name` で表示名、`previewfile` で一覧に出す画像(`.svg`/`.png`/`.jpg`)を添えられる(いずれも任意。画像は自動生成されないので、無ければ一覧では名前だけになる)",
 			"既存のモックアップの新しい版として登録する場合は `previousId` に旧版のIDを指定する。旧版は自動でアーカイブされ、版履歴で辿れる(既に新しい版がある版を指定すると409)",
 			"上限: ZIP 100MB / 展開後の合計 300MB / ファイル数 2,000 / 1ファイル 50MB / 階層 20。超えると400か413が返る"
@@ -1306,7 +1318,9 @@ draw.ioの図(\`.drawio\`)は、そのファイルだけをアップロードし
 描画するため、**プレビュー用の画像(svg/png)を書き出す必要はありません**(大きな図をSVGとして
 書き出そうとして失敗する、という事故を避けるためにも、画像は作らないでください)。
 アップロードが完了したら、登録されたファイル名と文書IDをユーザーに報告してください
-(readonlyロールのキーの場合はアップロードできないので、その旨をユーザーに伝えてください)。`
+(readonlyロールのキーの場合はアップロードできないので、その旨をユーザーに伝えてください)。
+応答に \`warnings\` が付いていたら(例: \`script_ignored\` = HTMLにJavaScriptが入っているが、文書では動かない)、
+その内容もユーザーに伝え、直して新しい版として上げ直してください。`
 	},
 	{
 		when: "HTML・Markdownの文書を作るとき(アップロードする資料を作る・直すとき)",
@@ -1314,7 +1328,7 @@ draw.ioの図(\`.drawio\`)は、そのファイルだけをアップロードし
 		do: ({mockupsEnabled}) => `**ブラウザの印刷でもPDFでも、欠けずにそのまま出る形**で作ってください
 (PDFや紙ではスクロールできないため、枠の中でスクロールさせた分や、隠した中身は出てきません${mockupsEnabled ? "。モックアップ(画面案)は対象外" : ""})。
 - **JavaScriptは動きません${mockupsEnabled ? "(モックアップ以外)" : ""}**。文書のHTML・Markdown・MHTMLは、プレビューでもPDFでもスクリプトを止めて表示するため、
-  JavaScriptで組み立てた中身や動きは**プレビューに出ません**(検索にも拾われません)。文章・表・図はHTMLに直接書いてください${mockupsEnabled ? "。\n  動く画面を見せたいときは、文書ではなくモックアップとして登録してください" : ""}
+  JavaScriptで組み立てた中身や動きは**プレビューに出ません**(検索にも拾われません)。\`<script>\`やonclick等は書かず、文章・表・図はHTMLに直接書いてください(書いて上げると、応答の\`warnings\`に\`script_ignored\`が付きます)${mockupsEnabled ? "。\n  動く画面を見せたいときは、文書ではなくモックアップとして登録してください" : ""}
 - **1つのファイルで完結させる**(文書は1ファイルずつ登録するため、別のファイルを参照した中身はプレビューにもPDFにも出ません)。画像を別ファイルにしない(\`<img src="chart.png">\`のように参照しない)。図はSVGをHTMLに直接書き、PNG・JPEGは\`data:\`で埋め込む。CSSも\`<style>\`に書く。外部のURLに置いた画像はプレビューには出るが**PDFには入らない**
 - ブラウザで見ているページを画像ごと上げたいときは、Chromeの「ウェブページ、1つのファイル」で\`.mhtml\`に保存して上げる(MHTMLを自分で組み立てない。上の埋め込みのほうが確実)
 - ページ全体を上から下への1本の流れにする(\`height: 100vh\`などで高さを決めた枠に\`overflow: auto/scroll\`でスクロールさせない)
@@ -1372,8 +1386,10 @@ PDFを取得できます。**忠実な再現ではありません**(LibreOffice�
 - 入口(\`index.html\`)は、**ログイン画面かログイン直後の画面**にしてください(実際に使うときと同じ所から辿れるように。ログインのボタンは何も入れなくても次へ進むようにし、本当の認証はしない)。
   入口を資料の目次のページにする場合は、ログイン画面(またはログイン直後の画面)へ入るボタンを目立つ所に大きく置いてください
 - 業務フロー・画面の流れ・用語の説明などの**説明向けの資料は、画面と分けて別に確かめられるように**してください。画面の上の隅に「画面 / 業務フロー / 説明」を切り替えるタブを置くか、
-  説明を別のページ(例 \`docs.html\`)にして、どの画面からも行き来できるリンクを置きます。**ブラウザの別のタブは開けません**(安全のため囲いの中で動かしており、\`target="_blank"\` や \`window.open\` は開かない)。ページの中のタブか、同じタブで行き来するリンクにしてください
-- 相対パス(\`./app.js\` \`../assets/style.css\`)はそのまま動きます。外部CDNの参照も可
+  説明を別のページ(例 \`docs.html\`)にして、どの画面からも行き来できるリンクを置きます(ブラウザの別のタブは開けないので、ページの中のタブか、同じタブで行き来するリンクにする)
+- **JavaScriptは動きますが、安全のため囲いの中で動かしているので、使えない物があります**。作る前に、上記の「モックアップの登録」の「使えるもの」「使えないもの」を確かめてください。
+  特に、\`localStorage\` 等に触れると処理がそこで止まります(状態は変数に持つ)。パスは相対パスに、画面の切り替えは \`#\` のハッシュにしてください
+- 登録の応答に \`warnings\` が付いたら、使えない物を使っている箇所です。ユーザーに伝え、直して \`previousId\` で上げ直してください
 - 以前登録したものを作り直した場合は、新規ではなく \`previousId\` に旧版のIDを指定してください
   (旧版は自動でアーカイブされ、版履歴で辿れます)
 - 登録できたら、**\`GET api/mockups/:id/view\` のURLをユーザーに伝えて、ブラウザで開いてもらってください**。

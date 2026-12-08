@@ -37,6 +37,17 @@ test.describe.serial("文書ライフサイクル", () => {
 		documentId = body.id;
 	});
 
+	test("スクリプトの無い文書の応答には warnings を付けない", async ({request}) => {
+		const uploaded = await request.post("api/documents", {
+			headers: rw,
+			multipart: {uploadfile: {name: "warnings-none.html", mimeType: "text/html", buffer: Buffer.from("<html><body><h1>見出し</h1><p>本文</p></body></html>")}}
+		});
+		expect(uploaded.status()).toBe(200);
+		const body = await uploaded.json();
+		expect(body.warnings).toBeUndefined();
+		await request.delete(`api/documents/${body.id}`, {headers: rw});
+	});
+
 	test("拡張子が許可外だと400", async ({request}) => {
 		const res = await request.post("api/documents", {
 			headers: rw,
@@ -91,7 +102,11 @@ test.describe.serial("文書ライフサイクル", () => {
 			multipart: {uploadfile: {name: "xss-test.html", mimeType: "text/html", buffer: Buffer.from("<html><body><script>document.title='xss'</script>hello</body></html>")}}
 		});
 		expect(uploaded.status()).toBe(200);
-		const htmlId = (await uploaded.json()).id;
+		const uploadedBody = await uploaded.json();
+		const htmlId = uploadedBody.id;
+		// スクリプトが動かないことを、上げたその場で伝える(CLI から上げた AI にも届くように)
+		expect(uploadedBody.warnings?.map((w) => w.code)).toEqual(["script_ignored"]);
+		expect(uploadedBody.warnings[0].message).toContain("スクリプトは動きません");
 
 		const res = await request.get(`api/documents/${htmlId}/file`, {headers: rw});
 		expect(res.status()).toBe(200);

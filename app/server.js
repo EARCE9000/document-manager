@@ -1002,6 +1002,7 @@ const Mockups = require("./lib/mockups.js");
 const MockupStorage = require("./lib/mockup-storage.js");
 const MockupZip = require("./lib/mockup-zip.js");
 const MockupToken = require("./lib/mockup-token.js");
+const UploadWarnings = require("./lib/upload-warnings.js");
 const AppSettings = require("./lib/app-settings.js");
 const DocumentAliases = require("./lib/document-aliases.js");
 
@@ -3000,7 +3001,13 @@ app.post(BASE_URL_PATH + 'api/documents', requireAuth, requireWrite, fileUpload(
 		}
 		broadcastActivity(req, {action: previousDocument != null ? "revise" : "upload", documentId: id, entryFile: originalName});
 
-		res.status(200).json(await toDocumentResponse(row));
+		// 文書の HTML 等ではスクリプトが動かないことを、上げたその場で伝える(lib/upload-warnings.js)
+		const response = await toDocumentResponse(row);
+		const warnings = UploadWarnings.documentWarnings(extension, uploadfile.data, {
+			mockupsEnabled: UploadWarnings.SCRIPT_IGNORED_EXTENSIONS.includes(extension) && await mockupsEnabled()
+		});
+		if (warnings.length > 0) response.warnings = warnings;
+		res.status(200).json(response);
 	} catch (err) {
 		logger.error(err, "::api/documents:upload");
 		// 書いたファイルを残さない。残すとDBに無いファイルが失敗のたびに増え続ける
@@ -5625,10 +5632,13 @@ const MOCKUP_CONTENT_TYPES = {
 
 // モックアップのJSを動かすため、スクリプトは止めない。代わりに sandbox でオリジンを落とす。
 // こうするとページは origin: null になり、このアプリのAPIにもcookieにも手が届かない
-// (実測で確認済み。docs/mockup.md 参照)。allow-scripts 以外は与えないため、
-// 親ウィンドウの操作・フォーム送信・ポップアップもできない。
+// (実測で確認済み。docs/mockup.md 参照)。
+// 画面案として普通に使う物は許す: フォーム送信(allow-forms)・alert/confirm(allow-modals)・
+// ファイルの保存(allow-downloads)。オリジンを落としたままなので、どれもこのアプリには届かない
+// (フォームでアプリへPOSTしても、クロスサイト扱いで SameSite=Lax のcookieが付かない)。
+// allow-same-origin(オリジンを持たせる)と allow-popups(新しいタブ)は与えない。
 // 取得先(CDN)は制限しない。LLMが作るモックアップはほぼ必ず外部CDNを参照するため
-const MOCKUP_VIEW_CSP = "sandbox allow-scripts";
+const MOCKUP_VIEW_CSP = "sandbox allow-scripts allow-forms allow-modals allow-downloads";
 
 /**
  * アーカイブ済みのモックアップを見てよい相手か。
@@ -5972,7 +5982,9 @@ app.post(BASE_URL_PATH + 'api/mockups', requireAuth, requireWrite, requireMockup
 		logger.info({audit: "mockup_upload", user: req.authData.user_identifier, mockupId, files: extracted.files.length}, "audit");
 		AuditLog.record({...auditVia(req), userIdentifier: req.authData.user_identifier, action: "mockup_upload", target: mockup?.name ? `${mockup.name}(${mockupId})` : mockupId});
 		broadcastMockupsChanged();
-		res.status(200).json({...mockup, archivedPrevious});
+		// モックアップの囲いの中で使えない物(localStorage・新しいタブ等)を使っていれば、その場で伝える
+		const warnings = UploadWarnings.mockupWarnings(MockupStorage.siteDir(mockupId), extracted.files);
+		res.status(200).json({...mockup, archivedPrevious, ...(warnings.length > 0 ? {warnings} : {})});
 	} catch (err) {
 		logger.error(err, "::api/mockups:upload");
 		if (mockupId != null && !registered) {
@@ -6165,6 +6177,12 @@ app.get(BASE_URL_PATH + 'api/mockups/:id/view/:token/*', requireMockups, async (
 
 		setHTTPHeaders(res);
 		res.setHeader("Content-Security-Policy", MOCKUP_VIEW_CSP);
+		// オリジンを落としたページ(origin: null)から自分のファイルを読むと、CORS の要る読み方
+		// (<script type="module">・crossorigin 付き・fetch・Webフォント)はクロスオリジン扱いで遮断される。
+		// Vite 等のビルド結果は type="module" なので、これが無いと真っ白になる(実ブラウザで確認)。
+		// 開けるのはこのモックアップ自身のファイルだけで、券つきのURLを知っていれば元々取れる物。
+		// cookie を伴わない応答なので、権限は広がらない
+		res.setHeader("Access-Control-Allow-Origin", "*");
 		if (contentType == null) {
 			// 表に無い種類は、ブラウザに解釈させず保存してもらう
 			res.setHeader("Content-Type", "application/octet-stream");

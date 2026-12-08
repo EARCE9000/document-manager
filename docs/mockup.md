@@ -87,7 +87,8 @@ S3/GCSのキーの先頭は文書と分ける(既定 `mockups`、`MOCKUP_STORAGE
 実物は**別ウィンドウ**で開き、配信時に次のヘッダーを付ける。
 
 ```
-Content-Security-Policy: sandbox allow-scripts
+Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-downloads
+Access-Control-Allow-Origin: *
 X-Content-Type-Options: nosniff
 ```
 
@@ -96,6 +97,31 @@ JSは動くが、このアプリのAPIにもcookieにも手が届かない。
 
 `allow-popups` を付けていないため、モックアップの中から**ブラウザの新しいタブ・ウィンドウは開けない**(`target="_blank"` のリンクも `window.open` も開かない。2026-10-24 に実ブラウザで確認)。
 説明の資料(業務フローなど)と画面を行き来させたいときは、ページの中のタブか、同じタブで移るリンクにする(Skill と AI 向けの利用ガイドでも、そう作るよう指示している)。
+
+### 画面案として普通に使う物は通す(2026-12-08)
+
+当初は `sandbox allow-scripts` だけだった。実ブラウザで 1 つずつ試すと、次が動かなかった。
+
+| 動かなかった物 | 理由 | いま |
+|---|---|---|
+| 自分のファイルを `<script type="module">`・`crossorigin` 付きで読む(Vite・React のビルド結果は全部これ。画面が真っ白になる) | オリジンが `null` なので自分のファイルもクロスオリジン扱い。CORS の要る読み方は `Access-Control-Allow-Origin` が無いと遮断される | `Access-Control-Allow-Origin: *` で通す |
+| `fetch`・XHR で自分の JSON を読む・自分の Web フォント | 同上 | 同上 |
+| フォーム送信(`submit` イベントも来ない) | `allow-forms` が無い | `allow-forms` |
+| `alert` / `confirm` / `prompt`(`confirm` は常に `false`) | `allow-modals` が無い | `allow-modals` |
+| ファイルのダウンロード(同梱のサンプルの xlsx 等) | `allow-downloads` が無い | `allow-downloads` |
+
+どれも、このアプリへ届く道は開かない。
+
+- `Access-Control-Allow-Origin: *` で他から読めるようになるのは、モックアップ自身のファイルだけ。それは券つきの URL を知っていれば元々取れる物で、cookie を伴わない応答(`Allow-Credentials` は付けない)なので権限は広がらない。このアプリの API には付けていないので、モックアップから API は読めないまま
+- フォームでこのアプリへ POST しても、オリジンの無いページからの送信はクロスサイト扱いで、`SameSite=Lax` のセッション cookie が付かない。GET で移るのは、リンクで元々できること
+- `alert` は利用者の画面にダイアログを出すだけ、ダウンロードはモックアップの中のファイルを保存させるだけ
+
+**オリジンを持たない以上どうにもならない物**は残る: `localStorage`・`sessionStorage`・IndexedDB・`document.cookie`(触れた時点で SecurityError)、Web Worker(SecurityError)、クリップボード(許可されない)、新しいタブ。
+`allow-same-origin` を足せば動くが、それはオリジンを持たせる(=このアプリの API・cookie に届く)ことなので足さない。
+
+どれが動いてどれが動かないかは `test/api/mockup-capabilities.e2e.js` で実ブラウザを開いて確かめている。
+同じ内容を Skill(`tools/claude-skill/document-manager/SKILL.md`)と AI 向けの利用ガイド(`app/lib/api-spec.js` の `MOCKUP_SANDBOX_NOTES`)に書き、作る側に伝えている。
+読まずに上げる相手もいるので、登録の応答にも、使えない物を使っている箇所を `warnings` で返す(`app/lib/upload-warnings.js`)。
 
 ### 別ウィンドウにするだけでは隔離にならない
 

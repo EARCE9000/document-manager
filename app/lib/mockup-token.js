@@ -4,7 +4,7 @@
  * MIT Licensed
  *
  * ---- なぜ必要か ----
- * モックアップは `Content-Security-Policy: sandbox allow-scripts` を付けて配信し、
+ * モックアップは `Content-Security-Policy: sandbox allow-scripts ...`(allow-same-origin は付けない)を付けて配信し、
  * オリジンを落とすことで、このアプリのAPI・cookieに手が届かないようにしている。
  * ところがオリジンを失うと、そのページからの副リソース要求(CSS・JS・画像)は
  * **クロスサイト扱い**になり、SameSite=Lax のセッションcookieが送られなくなる。
