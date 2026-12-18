@@ -77,9 +77,8 @@ test("最新化で、すべての表の行が引き継がれる", () => {
 		try {
 			// この版で新しく足した表は、移行元(1つ前の版)には無い。ここでは1つ前の版を最新と同形で作っているため、
 			// 新しい表にも行が入っているが、移行では空で作る約束なので数えない
-			const addedInThisVersion = new Set(["miro_connection", "miro_projects", "miro_items", "miro_exports", "miro_export_items",
-				// 作業の手引き(v21 のうちに足した表。v20 には無い)
-				"work_guides"]);
+			// (v22 からは全部の表を写すので、ここに入れる表は無い)
+			const addedInThisVersion = new Set([]);
 			for (const [name, expected] of Object.entries(counts)) {
 				if (addedInThisVersion.has(name)) continue;
 				const actual = neu.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get().n;
@@ -88,6 +87,67 @@ test("最新化で、すべての表の行が引き継がれる", () => {
 		} finally {
 			neu.close();
 		}
+	} finally {
+		try { fs.rmSync(dataDir, {recursive: true, force: true, maxRetries: 3}); } catch {}
+	}
+});
+
+// v22: 文書の本文を documents から document_contents へ分けた。v21 の形(documents に content_text がある)の
+// ファイルから最新化して、本文が移り、全文検索の索引がアクティブな文書の分だけ作り直されることを確かめる
+test("v21 から最新化すると、本文が document_contents へ移り、全文検索の索引が作り直される", () => {
+	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-mig-v22-"));
+	const dbDir = path.join(dataDir, "db");
+	try {
+		initDbInDir(dataDir);
+		const current = Math.max(...versionFiles(dbDir));
+		assert.equal(current, 22);
+		const currentPath = path.join(dbDir, "document_manager_v22.sqlite");
+		const v21Path = path.join(dbDir, "document_manager_v21.sqlite");
+		fs.copyFileSync(currentPath, v21Path);
+
+		// v21 の形にする: documents に本文の列があり、document_contents は無い。全文検索の索引も v21 のまま持っている
+		const old = new Database(v21Path);
+		old.exec("DROP TABLE document_contents");
+		old.exec("ALTER TABLE documents ADD COLUMN content_text TEXT");
+		const insert = old.prepare("INSERT INTO documents (id, entry_file, size, uploaded_at, deleted_at, memo, content_text) VALUES (?, ?, 0, ?, ?, ?, ?)");
+		insert.run("doc-active", "active.md", "2026-12-01T00:00:00Z", null, "メモ", "アクティブな文書の本文です");
+		insert.run("doc-archived", "archived.md", "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z", null, "アーカイブ済みの本文です");
+		insert.run("doc-empty", "image.png", "2026-12-02T00:00:00Z", null, null, null);
+		old.prepare("INSERT INTO documents_fts (id, entry_file, content_text) VALUES (?, ?, ?)").run("doc-active", "active.md", "アクティブな文書の本文です");
+		old.prepare("INSERT INTO document_tags (document_id, tag) VALUES (?, ?)").run("doc-active", "設計");
+		old.pragma("wal_checkpoint(TRUNCATE)");
+		old.close();
+		for (const suffix of ["", "-wal", "-shm"]) {
+			try { fs.rmSync(currentPath + suffix); } catch {}
+		}
+
+		initDbInDir(dataDir);
+
+		// 途中のファイル(*.migrating)は残らない
+		assert.deepEqual(fs.readdirSync(dbDir).filter((f) => f.includes(".migrating")), []);
+		const neu = new Database(currentPath, {readonly: true});
+		try {
+			const documentColumns = neu.prepare("PRAGMA table_info(documents)").all().map((c) => c.name);
+			assert.ok(!documentColumns.includes("content_text"), "documents に本文の列が残っていない");
+			const contents = Object.fromEntries(neu.prepare("SELECT document_id, content_text FROM document_contents").all().map((r) => [r.document_id, r.content_text]));
+			assert.deepEqual(contents, {
+				"doc-active": "アクティブな文書の本文です",
+				"doc-archived": "アーカイブ済みの本文です",
+				"doc-empty": null
+			});
+			const doc = neu.prepare("SELECT entry_file, memo, deleted_at FROM documents WHERE id = ?").get("doc-active");
+			assert.deepEqual({...doc}, {entry_file: "active.md", memo: "メモ", deleted_at: null});
+			assert.equal(neu.prepare("SELECT COUNT(*) AS n FROM document_tags").get().n, 1);
+			// 索引はアクティブな文書だけ。本文で引ける(3 文字以上の語は FTS の trigram で引く)
+			const ftsIds = neu.prepare("SELECT id FROM documents_fts ORDER BY id").all().map((r) => r.id);
+			assert.deepEqual(ftsIds, ["doc-active", "doc-empty"]);
+			const hit = neu.prepare("SELECT id FROM documents_fts WHERE documents_fts MATCH ?").all('"文書の本文"').map((r) => r.id);
+			assert.deepEqual(hit, ["doc-active"]);
+		} finally {
+			neu.close();
+		}
+		// 旧ファイルはそのまま残る(すぐ戻せるように)
+		assert.ok(fs.existsSync(v21Path));
 	} finally {
 		try { fs.rmSync(dataDir, {recursive: true, force: true, maxRetries: 3}); } catch {}
 	}

@@ -10,7 +10,9 @@
  * 残すため、常に1つ前のバージョンへすぐ戻せる(安全性優先)。
  * v1のみ既存デプロイとの互換のため無印の document_manager.sqlite のまま。
  * 新バージョンへの移行手順はMIGRATIONS[新バージョン番号]に定義する
- * (旧ファイルをATTACHして、テーブルごとに列を明示してコピーする)。
+ * (旧ファイルをATTACHして、テーブルごとにコピーする。v22 からは、両方にある列を名前で合わせて全部の表を写す
+ * copyAllTables を使い、列の列挙は要らない)。
+ * v22 で、文書の本文(content_text)を documents から document_contents へ分けた(createSchema の注)。
  */
 
 const path = require("path");
@@ -29,7 +31,7 @@ if (!process.env.SQLITE_TMPDIR) process.env.SQLITE_TMPDIR = DB_DIR;
 
 const Database = require("better-sqlite3");
 
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 22;
 
 // v1のみ既存デプロイ互換のため無印ファイル名。v2以降は _v{N} を付ける
 const dbFileNameForVersion = (version) => (version === 1 ? "document_manager.sqlite" : `document_manager_v${version}.sqlite`);
@@ -45,7 +47,6 @@ const createSchema = (targetDb) => {
 			id TEXT PRIMARY KEY,
 			entry_file TEXT NOT NULL,
 			preview_file TEXT,
-			content_text TEXT,
 			size INTEGER NOT NULL DEFAULT 0,
 			uploaded_by TEXT,
 			uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -67,6 +68,21 @@ const createSchema = (targetDb) => {
 	// 旧版→新版の逆引き(nextの解決)に使うためインデックスを張る
 	targetDb.exec(`
 		CREATE INDEX IF NOT EXISTS idx_documents_previous_id ON documents (previous_id)
+	`);
+
+	// 文書の本文(全文検索用に取り出したテキスト。v22 で documents から分けた)。
+	//
+	// documents に本文を持っていると、長い本文は行の外のページ(オーバーフロー)へ続けて置かれ、
+	// 本文より後ろの列(uploaded_at・deleted_at・memo など)を読むたびに、SQLite がそのページを順にたどる。
+	// 一覧・検索は全行の deleted_at を見るため、アーカイブ済みも含めた全文書の本文を毎回読み通していた
+	// (1万件・アーカイブ8割で、一覧 70ms → 分けた後 3ms。本文を最後の列へ回すだけでは、本文の頭が
+	// 各行のページに残り 26ms までしか縮まない)。本文を読むのは、検索の LIKE・索引付け・版の差分など
+	// 本文が要る所だけにする。1 文書 1 行で、文書を登録するときに一緒に入れる
+	targetDb.exec(`
+		CREATE TABLE IF NOT EXISTS document_contents (
+			document_id TEXT PRIMARY KEY,
+			content_text TEXT
+		)
 	`);
 
 	// ---- モックアップ(ビルド済みの静的サイト一式。docs/mockup.md 参照) ----
@@ -274,7 +290,7 @@ const createSchema = (targetDb) => {
 	// 短いクエリはアプリ側でLIKE検索にフォールバックする)。
 	// タグは元々短い文字列でLIKEでも十分高速なため、ここには含めない。
 	// アーカイブ(論理削除)された文書はこの索引から外す(アーカイブが増えても索引が肥大しないように)。
-	// アーカイブ済みの検索は documents.content_text へのLIKEで行い、復元時にここへ入れ直す。
+	// アーカイブ済みの検索は document_contents.content_text へのLIKEで行い、復元時にここへ入れ直す。
 	targetDb.exec(`
 		CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
 			id UNINDEXED,
@@ -496,10 +512,58 @@ const addMissingColumns = (targetDb) => {
 	}
 };
 
+// v21 までの documents は本文(content_text)を列に持っていた。v21 以前への移し替え(MIGRATIONS[2]〜[21])は
+// その列へ書くので、途中の版のファイルを作るときだけ列を足しておく(v22 の移し替えで document_contents へ移す)。
+// 末尾に足すことになるが、途中の版のファイルは次の移し替えで読むだけなので、並び順は問わない
+const addLegacyContentColumn = (targetDb) => {
+	const columns = new Set(targetDb.prepare("PRAGMA table_info(documents)").all().map((column) => column.name));
+	if (!columns.has("content_text")) targetDb.exec("ALTER TABLE documents ADD COLUMN content_text TEXT");
+};
+
+// 移し替えで写さない表: 全文検索の索引(仮想表とその内部の表。起動時に本文から作り直す)と、
+// セッション(揮発するデータ。版が上がると空になる約束。lib/session-store.js)
+const isCopiedTable = (name) => !name.startsWith("sqlite_") && !name.startsWith("documents_fts") && name !== "sessions";
+
+/**
+ * 旧ファイルの表を、新しいファイルの同じ名前の表へ写す。列は「両方にある列」だけを名前で合わせる。
+ * 表や列を足すたびにコピーの列挙を直す必要がなく、写し忘れ(移し替えのたびにデータが消える)が起きない。
+ */
+const copyAllTables = (newDb) => {
+	const tables = newDb.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((row) => row.name).filter(isCopiedTable);
+	const oldTables = new Set(newDb.prepare("SELECT name FROM old.sqlite_master WHERE type = 'table'").all().map((row) => row.name));
+	for (const table of tables) {
+		if (!oldTables.has(table)) continue;
+		const oldColumns = new Set(newDb.prepare(`PRAGMA old.table_info(${table})`).all().map((column) => column.name));
+		const columns = newDb.prepare(`PRAGMA main.table_info(${table})`).all().map((column) => column.name).filter((name) => oldColumns.has(name));
+		if (columns.length === 0) continue;
+		const list = columns.join(", ");
+		newDb.exec(`INSERT INTO main.${table} (${list}) SELECT ${list} FROM old.${table}`);
+	}
+};
+
 // 旧バージョンのファイルをATTACHし、テーブルごとに列を明示してデータをコピーする。
 // 新バージョンで追加されたテーブル(tag_order等)はコピー元に存在しないため対象外とし、
 // createSchema()で空のまま作られたものをそのまま使う
 const MIGRATIONS = {
+	// v22: 文書の本文を documents から document_contents へ分ける(createSchema の document_contents の注)。
+	// それ以外の表は、すべてそのまま写す。全文検索の索引は写さず、起動時に本文から作り直す(アクティブな文書だけ)
+	22: (newDb, oldDbPath) => {
+		newDb.prepare("ATTACH DATABASE ? AS old").run(oldDbPath);
+		try {
+			newDb.transaction(() => {
+				copyAllTables(newDb);
+				const oldDocumentColumns = new Set(newDb.prepare("PRAGMA old.table_info(documents)").all().map((column) => column.name));
+				if (oldDocumentColumns.has("content_text")) {
+					newDb.exec(`
+						INSERT OR IGNORE INTO main.document_contents (document_id, content_text)
+						SELECT id, content_text FROM old.documents
+					`);
+				}
+			})();
+		} finally {
+			newDb.exec("DETACH DATABASE old");
+		}
+	},
 	// v21: Miro連携の表を追加(空で作る)。それ以外の表はすべてそのまま移す
 	21: (newDb, oldDbPath) => {
 		newDb.prepare("ATTACH DATABASE ? AS old").run(oldDbPath);
@@ -1330,12 +1394,25 @@ if (existingVersion != null && existingVersion < SCHEMA_VERSION) {
 		const oldPath = dbPathForVersion(v - 1);
 		const newPath = dbPathForVersion(v);
 		logger.warn({from: v - 1, to: v, oldPath, newPath}, `DBスキーマをv${v - 1}からv${v}へ移行します(旧ファイルはそのまま残します)`);
-		const migrationDb = new Database(newPath);
+		const startedAt = Date.now();
+		// 別の名前のファイルへ作り、写し終えてから正しい名前へ変える。写している途中でコンテナが止まっても、
+		// 半端なファイルが新しい版として使われない(次に起動したときに、旧ファイルから写し直す)
+		const workPath = `${newPath}.migrating`;
+		for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+			fs.rmSync(workPath + suffix, {force: true});
+		}
+		const migrationDb = new Database(workPath);
 		migrationDb.pragma("journal_mode = WAL");
 		createSchema(migrationDb);
+		// v21 以前の途中の版は、documents に本文の列を持つ形で作る(addLegacyContentColumn の注)
+		if (v <= 21) addLegacyContentColumn(migrationDb);
 		migrate(migrationDb, oldPath);
+		// WAL の中身をファイル本体へ戻してから閉じる(名前を変えるのは本体だけ)
+		migrationDb.pragma("wal_checkpoint(TRUNCATE)");
+		migrationDb.pragma("journal_mode = DELETE");
 		migrationDb.close();
-		logger.info({newPath}, `DBスキーマのv${v}への移行が完了しました`);
+		fs.renameSync(workPath, newPath);
+		logger.info({newPath, ms: Date.now() - startedAt}, `DBスキーマのv${v}への移行が完了しました`);
 	}
 }
 
@@ -1346,12 +1423,21 @@ createSchema(db);
 
 // 全文検索の索引を「アーカイブされていない文書だけ」の状態に揃える(起動のたびに実行して安全な差分処理)。
 // 1) まだ索引に無いアクティブな文書を取り込む(移行直後・この対応より前のデータもここで拾われる)
-// 2) 既に索引に入っているアーカイブ済み文書を外す(本文はdocumentsに残るため、復元時に入れ直せる)
-db.exec(`
-	INSERT INTO documents_fts (id, entry_file, content_text)
-	SELECT id, entry_file, content_text FROM documents
-	WHERE deleted_at IS NULL AND id NOT IN (SELECT id FROM documents_fts)
-`);
+// 2) 既に索引に入っているアーカイブ済み文書を外す(本文はdocument_contentsに残るため、復元時に入れ直せる)
+// v22 への移し替えの直後は索引が空なので、ここでアクティブな文書の分を作り直す(文書の量に応じて時間がかかる)
+{
+	const missing = db.prepare("SELECT COUNT(*) AS n FROM documents WHERE deleted_at IS NULL AND id NOT IN (SELECT id FROM documents_fts)").get().n;
+	if (missing > 0) {
+		const startedAt = Date.now();
+		db.exec(`
+			INSERT INTO documents_fts (id, entry_file, content_text)
+			SELECT d.id, d.entry_file, c.content_text
+			FROM documents d LEFT JOIN document_contents c ON c.document_id = d.id
+			WHERE d.deleted_at IS NULL AND d.id NOT IN (SELECT id FROM documents_fts)
+		`);
+		logger.info({count: missing, ms: Date.now() - startedAt}, "全文検索の索引に、まだ入っていない文書を入れました");
+	}
+}
 db.exec(`
 	DELETE FROM documents_fts
 	WHERE id IN (SELECT id FROM documents WHERE deleted_at IS NOT NULL)

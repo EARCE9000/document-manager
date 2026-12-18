@@ -46,7 +46,7 @@ const queryRow = async (sql) => {
 	const path = require("node:path");
 	const Database = require("../../app/node_modules/better-sqlite3");
 	const {TEST_DATA_DIR} = require("./config.js");
-	const db = new Database(path.join(TEST_DATA_DIR, "db", "document_manager_v21.sqlite"), {readonly: true});
+	const db = new Database(path.join(TEST_DATA_DIR, "db", "document_manager_v22.sqlite"), {readonly: true});
 	try {
 		return db.prepare(sql).get();
 	} finally {

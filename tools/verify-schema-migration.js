@@ -109,7 +109,10 @@ try {
 			const db = require("./lib/db.js");
 			const one = (sql) => db.prepare(sql).get();
 			console.log(JSON.stringify({
-				doc: one("SELECT id, entry_file, preview_file, memo, content_text, size, uploaded_by FROM documents WHERE id='doc-1'"),
+				// 本文は v22 から document_contents(それより前の版を確かめるときは documents の列)
+				doc: one(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'document_contents'").get()
+					? "SELECT d.id, d.entry_file, d.preview_file, d.memo, c.content_text, d.size, d.uploaded_by FROM documents d LEFT JOIN document_contents c ON c.document_id = d.id WHERE d.id='doc-1'"
+					: "SELECT id, entry_file, preview_file, memo, content_text, size, uploaded_by FROM documents WHERE id='doc-1'"),
 				tag: one("SELECT tag FROM document_tags WHERE document_id='doc-1'"),
 				key: one("SELECT id, label, role, expires_at FROM api_keys WHERE id='key-1'"),
 				user: one("SELECT email, role FROM allowed_users WHERE email='someone@example.com'"),

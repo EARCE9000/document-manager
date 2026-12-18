@@ -1451,8 +1451,14 @@ const truncateContentText = (contentText) => {
 };
 
 const SQL_INSERT_DOCUMENT = `
-	INSERT INTO documents (id, entry_file, preview_file, content_text, size, uploaded_by, uploaded_at, previous_id, content_truncated)
-	VALUES (@id, @entry_file, @preview_file, @content_text, @size, @uploaded_by, @uploaded_at, @previous_id, @content_truncated)
+	INSERT INTO documents (id, entry_file, preview_file, size, uploaded_by, uploaded_at, previous_id, content_truncated)
+	VALUES (@id, @entry_file, @preview_file, @size, @uploaded_by, @uploaded_at, @previous_id, @content_truncated)
+`;
+// 本文は documents とは別の表に持つ(一覧・検索のたびに全文書の本文を読み通さないため。lib/db.js の document_contents の注)。
+// 文書を登録するときは、SQL_INSERT_DOCUMENT と同じトランザクションで入れる
+const SQL_INSERT_DOCUMENT_CONTENT = `
+	INSERT INTO document_contents (document_id, content_text)
+	VALUES (@id, @content_text)
 `;
 
 const SQL_INSERT_DOCUMENT_FTS = `
@@ -1460,14 +1466,15 @@ const SQL_INSERT_DOCUMENT_FTS = `
 	VALUES (@id, @entry_file, @content_text)
 `;
 
-// アーカイブ(論理削除)された文書は全文検索の索引から外し、復元時に documents の本文から入れ直す。
+// アーカイブ(論理削除)された文書は全文検索の索引から外し、復元時に document_contents の本文から入れ直す。
 // これでアーカイブがいくら増えても索引は「アクティブな文書の分」だけに保たれる(SQLite専用。
 // Postgresは pg_trgm の部分インデックス(deleted_at IS NULL)で同じ効果を得ている)
 const SQL_DELETE_DOCUMENT_FTS = `DELETE FROM documents_fts WHERE id = ?`;
 const SQL_REINSERT_DOCUMENT_FTS = `
 	INSERT INTO documents_fts (id, entry_file, content_text)
-	SELECT id, entry_file, content_text FROM documents
-	WHERE id = ? AND id NOT IN (SELECT id FROM documents_fts)
+	SELECT d.id, d.entry_file, c.content_text
+	FROM documents d LEFT JOIN document_contents c ON c.document_id = d.id
+	WHERE d.id = ? AND d.id NOT IN (SELECT id FROM documents_fts)
 `;
 
 const SQL_SELECT_ACTIVE_DOCUMENTS = `
@@ -1530,7 +1537,8 @@ const buildSearchConditions = (terms, {useFts, like}) => {
 			parts.push(`d.id IN (SELECT id FROM documents_fts WHERE documents_fts MATCH @fts${index})`);
 		} else {
 			parts.push(`d.entry_file ${like} '%' || @${key} || '%'`);
-			parts.push(`d.content_text ${like} '%' || @${key} || '%'`);
+			// 本文は別の表(document_contents)。Postgres はこの表の本文に pg_trgm の索引がある
+			parts.push(`d.id IN (SELECT document_id FROM document_contents WHERE content_text ${like} '%' || @${key} || '%')`);
 		}
 		parts.push(`d.memo ${like} '%' || @${key} || '%'`);
 		// タグはJOINではなくEXISTSで見る。JOINだと語ごとに別の行へ当たったときに
@@ -1602,7 +1610,7 @@ const SQL_SELECT_DOCUMENT_BY_ID = `
 `;
 
 // 文書復元時、ベクトル検索インデックス(Weaviate)へ再登録するためだけに使う
-const SQL_SELECT_CONTENT_TEXT_BY_ID = `SELECT content_text FROM documents WHERE id = ?`;
+const SQL_SELECT_CONTENT_TEXT_BY_ID = `SELECT content_text FROM document_contents WHERE document_id = ?`;
 
 const SQL_SOFT_DELETE_DOCUMENT = `
 	UPDATE documents SET deleted_at = @deleted_at, deleted_by = @deleted_by
@@ -2043,7 +2051,7 @@ app.post(BASE_URL_PATH + 'api/storage-reconcile/restore', requireAuth, requireAd
 
 		const now = new Date().toISOString();
 		await ds.transaction(async (tx) => {
-			await tx.run(SQL_INSERT_DOCUMENT, {
+			const restoredRow = {
 				id,
 				entry_file: found.entryFile,
 				preview_file: previewFile,
@@ -2055,7 +2063,9 @@ app.post(BASE_URL_PATH + 'api/storage-reconcile/restore', requireAuth, requireAd
 				uploaded_at: found.modifiedAt || now,
 				previous_id: null,
 				content_truncated: truncated ? 1 : 0
-			});
+			};
+			await tx.run(SQL_INSERT_DOCUMENT, restoredRow);
+			await tx.run(SQL_INSERT_DOCUMENT_CONTENT, restoredRow);
 			// アーカイブ済みとして登録する。全文検索の索引には入れない
 			// (アーカイブ済みは索引から外す方針のため。「復元」操作で入る)
 			await tx.run(SQL_SOFT_DELETE_DOCUMENT, {id, deleted_at: now, deleted_by: `restored:${req.authData.user_identifier}`});
@@ -2932,6 +2942,7 @@ app.post(BASE_URL_PATH + 'api/documents', requireAuth, requireWrite, fileUpload(
 		let transferredProjectIds = [];
 		await ds.transaction(async (tx) => {
 			await tx.run(SQL_INSERT_DOCUMENT, row);
+			await tx.run(SQL_INSERT_DOCUMENT_CONTENT, row);
 			// documents_fts はSQLite(FTS5)専用。Postgresではpg_trgmインデックスで代替するため不要
 			if (ds.backend === "sqlite") {
 				await tx.run(SQL_INSERT_DOCUMENT_FTS, row);
@@ -3832,7 +3843,7 @@ app.post(BASE_URL_PATH + 'api/documents/:id/restore', requireAuth, requireWrite,
 		if (ds.backend === "sqlite") {
 			await ds.run(SQL_REINSERT_DOCUMENT_FTS, [req.params.id]);
 		}
-		// 論理削除時にWeaviate側のチャンクは削除済みのため、content_textから再登録する
+		// 論理削除時にWeaviate側のチャンクは削除済みのため、本文(document_contents)から再登録する
 		VectorSearch.indexDocument(req.params.id, (await ds.get(SQL_SELECT_CONTENT_TEXT_BY_ID, [req.params.id]))?.content_text ?? null)
 			.catch((err) => logger.error({err, documentId: req.params.id}, "::api/documents/:id/restore:indexDocument"));
 		logger.info({

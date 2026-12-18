@@ -197,6 +197,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);
 
 -- 全文部分一致検索(SQLiteのFTS5 trigramの代替)。pg_trgmのGINインデックスで
 -- entry_file/content_text/memo/tag のILIKE '%...%' 部分一致を高速化する。
+-- (本文 content_text は MIGRATIONS の version 22 で document_contents へ移し、索引もそちらへ張り直す)
 -- ファイル名・本文はアーカイブ(論理削除)されていない文書だけの部分インデックスにする
 -- (アーカイブが増えても索引が肥大しないように。アーカイブ済みの検索は索引なしの走査になる)
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -473,6 +474,22 @@ const MIGRATIONS = [
 			updated_by TEXT,
 			updated_at TEXT NOT NULL
 		);
+	`},
+	// 文書の本文を documents から document_contents へ分ける(SQLite の v22 相当。理由は app/lib/db.js の document_contents の注)。
+	// Postgres は大きな値を行の外(TOAST)に置くので SQLite ほどは遅くならないが、SQL を SQLite と同じにするためそろえる。
+	// 本文の pg_trgm の索引もこちらへ移す。アーカイブ済みも含めて張る(documents の deleted_at では絞れないため。
+	// アーカイブの検索も索引で引けるようになる)
+	{version: 22, sql: `
+		CREATE TABLE IF NOT EXISTS document_contents (
+			document_id TEXT PRIMARY KEY,
+			content_text TEXT
+		);
+		INSERT INTO document_contents (document_id, content_text)
+		SELECT id, content_text FROM documents
+		ON CONFLICT (document_id) DO NOTHING;
+		DROP INDEX IF EXISTS idx_documents_content_text_trgm;
+		ALTER TABLE documents DROP COLUMN IF EXISTS content_text;
+		CREATE INDEX IF NOT EXISTS idx_document_contents_content_text_trgm ON document_contents USING gin (content_text gin_trgm_ops);
 	`}
 ];
 

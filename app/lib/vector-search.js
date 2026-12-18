@@ -170,8 +170,11 @@ const SQL_SELECT_ALL_DOCUMENT_STATUSES = `
 	WHERE deleted_at IS NULL
 	ORDER BY entry_file
 `;
+// 本文は document_contents に持つ(lib/db.js の document_contents の注)
 const SQL_SELECT_DOCUMENT_FOR_INDEXING = `
-	SELECT id, content_text FROM documents WHERE id = ? AND deleted_at IS NULL
+	SELECT d.id, c.content_text
+	FROM documents d LEFT JOIN document_contents c ON c.document_id = d.id
+	WHERE d.id = ? AND d.deleted_at IS NULL
 `;
 const SQL_SELECT_VECTOR_INDEX_STATUS = `
 	SELECT vector_index_status, vector_index_error, vector_indexed_at FROM documents WHERE id = ?
@@ -616,13 +619,16 @@ const SQL_SELECT_PENDING_DOCUMENT_IDS = `
 	SELECT id FROM documents WHERE deleted_at IS NULL AND vector_index_status IS NULL ORDER BY entry_file
 `;
 const SQL_SELECT_PENDING_DOCUMENT_FOR_INDEXING = `
-	SELECT id, content_text FROM documents WHERE id = ? AND deleted_at IS NULL AND vector_index_status IS NULL
+	SELECT d.id, c.content_text
+	FROM documents d LEFT JOIN document_contents c ON c.document_id = d.id
+	WHERE d.id = ? AND d.deleted_at IS NULL AND d.vector_index_status IS NULL
 `;
 // 起動時: Weaviate に 1 つもチャンクが無いのに「成功」になっている文書(Weaviate を空にした等)を未処理へ戻す。
 // 本文の無い文書(画像等)はチャンクを作らないので対象にしない。最終成功の日時は残す
 const SQL_SELECT_INDEXED_CANDIDATES = `
-	SELECT id FROM documents
-	WHERE deleted_at IS NULL AND vector_index_status = 'ok' AND content_text IS NOT NULL AND TRIM(content_text) <> ''
+	SELECT d.id
+	FROM documents d JOIN document_contents c ON c.document_id = d.id
+	WHERE d.deleted_at IS NULL AND d.vector_index_status = 'ok' AND c.content_text IS NOT NULL AND TRIM(c.content_text) <> ''
 `;
 const SQL_MARK_PENDING = `
 	UPDATE documents SET vector_index_status = NULL, vector_index_error = NULL WHERE id = ? AND deleted_at IS NULL
