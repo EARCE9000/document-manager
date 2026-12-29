@@ -689,6 +689,8 @@
 	};
 	var DEFAULT_ROLES = [{value: "admin", label: "管理者"}, {value: "readwrite", label: "編集可"}, {value: "readonly", label: "閲覧のみ"}];
 	var ROLE_BADGE = {admin: "processing", readwrite: "completed", readonly: "unknown"};
+	// APIキーの権限の表記。audit(監査ログを読むだけ)はキーだけにある値
+	var KEY_ROLES = DEFAULT_ROLES.concat([{value: "audit", label: "監査ログ(audit)"}]);
 
 	function roleLabel(roles, value) {
 		for (var i = 0; i < roles.length; i += 1) if (roles[i].value === value) return roles[i].label;
@@ -935,7 +937,7 @@
 				}).join("") + "</tbody></table></div>"
 				: "<div class=\"session_keys\">ログイン中のセッションなし(APIキーだけで使用)。</div>";
 			var keys = u.apiKeys.length ? u.apiKeys.map(function (k) {
-				return esc(k.label) + "(" + esc(roleLabel(DEFAULT_ROLES, k.role)) + "・最終利用 " + (k.lastUsedAt ? esc(when(k.lastUsedAt)) : "なし") + clientOf(k) + ")";
+				return esc(k.label) + "(" + esc(roleLabel(KEY_ROLES, k.role)) + "・最終利用 " + (k.lastUsedAt ? esc(when(k.lastUsedAt)) : "なし") + clientOf(k) + ")";
 			}).join("、") : "なし";
 			return "<div class=\"session_card\"><div class=\"session_head\"><span class=\"session_user\">" + esc(u.user) + "</span>" +
 				(u.isSelf ? " <span class=\"status_badge processing\">自分</span>" : "") +

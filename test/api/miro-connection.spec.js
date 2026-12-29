@@ -46,7 +46,11 @@ const queryRow = async (sql) => {
 	const path = require("node:path");
 	const Database = require("../../app/node_modules/better-sqlite3");
 	const {TEST_DATA_DIR} = require("./config.js");
-	const db = new Database(path.join(TEST_DATA_DIR, "db", "document_manager_v22.sqlite"), {readonly: true});
+	// いちばん新しい版のファイル(版を上げるたびに名前を直さなくて済むように)
+	const fs = require("node:fs");
+	const latest = Math.max(...fs.readdirSync(path.join(TEST_DATA_DIR, "db"))
+		.map((name) => /^document_manager_v(\d+)\.sqlite$/.exec(name)).filter(Boolean).map((m) => Number(m[1])));
+	const db = new Database(path.join(TEST_DATA_DIR, "db", `document_manager_v${latest}.sqlite`), {readonly: true});
 	try {
 		return db.prepare(sql).get();
 	} finally {

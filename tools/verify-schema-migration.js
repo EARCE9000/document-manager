@@ -74,8 +74,15 @@ try {
 			const now = new Date().toISOString();
 			const seeded = [];
 			const trySeed = (name, fn) => { try { fn(); seeded.push(name); } catch {} };
-			db.prepare("INSERT INTO documents (id, entry_file, preview_file, content_text, size, uploaded_by, uploaded_at, memo) VALUES (?,?,?,?,?,?,?,?)")
-				.run("doc-1", "報告書.xlsx", "preview.html", "本文テキスト", 123, "someone@example.com", now, "メモ本文");
+			// 本文は v22 から document_contents(それより前の版は documents の列)
+			if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'document_contents'").get()) {
+				db.prepare("INSERT INTO documents (id, entry_file, preview_file, size, uploaded_by, uploaded_at, memo) VALUES (?,?,?,?,?,?,?)")
+					.run("doc-1", "報告書.xlsx", "preview.html", 123, "someone@example.com", now, "メモ本文");
+				db.prepare("INSERT INTO document_contents (document_id, content_text) VALUES (?,?)").run("doc-1", "本文テキスト");
+			} else {
+				db.prepare("INSERT INTO documents (id, entry_file, preview_file, content_text, size, uploaded_by, uploaded_at, memo) VALUES (?,?,?,?,?,?,?,?)")
+					.run("doc-1", "報告書.xlsx", "preview.html", "本文テキスト", 123, "someone@example.com", now, "メモ本文");
+			}
 			db.prepare("INSERT INTO document_tags (document_id, tag) VALUES (?,?)").run("doc-1", "設計");
 			db.prepare("INSERT INTO api_keys (id, label, key_hash, role, created_by, created_at, expires_at, last_used_at) VALUES (?,?,?,?,?,?,?,?)")
 				.run("key-1", "既存キー", "hash-1", "readwrite", "someone@example.com", now, "2099-01-01T00:00:00.000Z", now);

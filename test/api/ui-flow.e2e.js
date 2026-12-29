@@ -269,6 +269,35 @@ test.describe.serial("主要UIフロー(実ブラウザ)", () => {
 		expect(copied).not.toContain("<APIキー>");
 	});
 
+	// 監査ログを読むだけのキー(audit)は管理者だけが選べる。選ぶと説明が出て、コピーするのは
+	// 文書の利用ガイドでなく監査ログの読み方(このキーでは api/usage.md を読めないので、渡す文だけで読めるように)
+	test("管理者は audit のキーを発行でき、コピー内容は監査ログの読み方になる", async ({page, context, request}) => {
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+		await page.goto("./");
+
+		await page.locator("#apiKeyManageLink").click();
+		await expect(page.locator("#apiKeyRoleInput option")).toHaveText(["readwrite", "readonly", "audit"]);
+		await expect(page.locator("#apiKeyRoleNote")).toBeHidden();
+		await page.selectOption("#apiKeyRoleInput", "audit");
+		await expect(page.locator("#apiKeyRoleNote")).toBeVisible();
+		await expect(page.locator("#apiKeyRoleNote")).toContainText("監査ログ");
+		await page.locator("#apiKeyCreateButton").click();
+		const rawKey = (await page.locator(".apiKeyValue").textContent())?.trim();
+		await expect(page.locator("#apiKeyList .apiKeyRoleBadge.audit").first()).toHaveText("audit");
+		await page.locator("#apiKeyCopyChatButton").click();
+		await expect.poll(async () => page.evaluate(() => navigator.clipboard.readText())).toContain(rawKey);
+
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(copied).toContain("Document Managerの監査ログを読むためのAPIキーを発行しました");
+		expect(copied).toContain("# Document Manager 監査ログの読み方");
+		expect(copied).toContain("/api/admin/audit");
+		expect(copied).not.toContain("# Document Manager API 利用ガイド (AI向け)");
+		expect(copied).not.toContain("<APIキー>");
+		// 渡したキーで、監査ログだけが読める
+		expect((await request.get("api/admin/audit", {headers: {Authorization: `Bearer ${rawKey}`}})).status()).toBe(200);
+		expect((await request.get("api/documents", {headers: {Authorization: `Bearer ${rawKey}`}})).status()).toBe(403);
+	});
+
 	// 「ツール」のページから Skill のZIPをダウンロードでき、登録手順・依頼文が表示される
 	test("ツールのページからSkillのZIPをダウンロードできる", async ({page}) => {
 		await page.goto("./");

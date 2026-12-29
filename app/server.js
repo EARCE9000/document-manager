@@ -328,7 +328,25 @@ const resolveAuth = async (req, res, next) => {
 			// 権限を下げられた人のキーは、すぐ下がる(戻しても、発行したときの権限より上にはならない)。
 			// 発行者が台帳から外れていれば、キーは通さない
 			const ownerRole = verifyResult.status === "ok" ? await AllowedUsers.getRole(verifyResult.row.created_by) : null;
-			if (ownerRole != null) {
+			if (ownerRole != null && verifyResult.row.role === ApiKeys.AUDIT_KEY_ROLE) {
+				// 監査ログを読むだけのキー(lib/api-keys.js の注)。強さの並び(lowerApiKeyRole)には入れない。
+				// 全員ぶんの監査ログを読めるので、発行者がいまも管理者であるときだけ通す(下げられたら、すぐ止まる)。
+				// 通す口は restrictAuditKey(下)が GET api/admin/audit だけに絞る
+				if (ownerRole !== AllowedUsers.ROLES.ADMIN) {
+					req.authError = {status: 403, body: {error: "監査ログのキーは、発行した人が管理者のときだけ使えます", code: "admin_required"}};
+					next();
+					return;
+				}
+				const apiKeyRow = verifyResult.row;
+				req.authData = {
+					user_identifier: apiKeyRow.created_by,
+					viaApiKey: apiKeyRow.label,
+					role: ApiKeys.AUDIT_KEY_ROLE,
+					auditKey: true,
+					apiKeyId: apiKeyRow.id,
+					notifiedBuild: apiKeyRow.notified_build ?? null
+				};
+			} else if (ownerRole != null) {
 				const apiKeyRow = verifyResult.row;
 				req.authData = {
 					user_identifier: apiKeyRow.created_by,
@@ -495,6 +513,23 @@ app.use(BASE_URL_PATH + 'api/', resolveAuth, apiRateLimiterAnonymous, apiRateLim
 		logger.error(err, "::serverUpdatedNotice");
 	}
 	next();
+});
+// 監査ログを読むだけのキー(lib/api-keys.js の注)は、GET api/admin/audit だけを通す。
+// 個々の口の requireAuth/requireAdmin に任せず、ここで一律に断る(読むだけの口は requireAuth だけで
+// 通るので、口を足すたびに断り忘れが起きる。ここなら、新しい口も最初から断られる)
+const AUDIT_KEY_ALLOWED_PATH = "/admin/audit";
+app.use(BASE_URL_PATH + 'api/', (req, res, next) => {
+	if (req.authData?.auditKey !== true) {
+		next();
+		return;
+	}
+	if (req.method === "GET" && req.path.replace(/\/+$/, "") === AUDIT_KEY_ALLOWED_PATH) {
+		next();
+		return;
+	}
+	recordDenied(req);
+	setHTTPHeaders(res);
+	res.status(403).json({error: "このAPIキーは監査ログ(GET api/admin/audit)を読むためだけのものです", code: "audit_only_key"});
 });
 app.use(BASE_URL_PATH + 'login', loginRateLimiter);
 
@@ -886,6 +921,18 @@ const requireAdmin = (req, res, next) => {
 	}
 	recordDenied(req);
 	res.status(403).json({error: "forbidden"});
+};
+
+/**
+ * 監査ログを読む口の前段ミドルウェア。管理者に加え、監査ログを読むだけのキー(audit)を通す。
+ * audit のキーは、発行者がいまも管理者であることを resolveAuth で確かめてある
+ */
+const requireAdminOrAuditKey = (req, res, next) => {
+	if (req.authData?.auditKey === true) {
+		next();
+		return;
+	}
+	requireAdmin(req, res, next);
 };
 
 /**
@@ -4011,6 +4058,11 @@ app.get(BASE_URL_PATH + 'api/usage.md', requireAuth, async (req, res) => {
 	try {
 		setHTTPHeaders(res);
 		res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+		// ?for=audit は、監査ログを読むだけのキーに渡す文(画面で audit のキーを発行したときのコピーで使う)
+		if (req.query.for === "audit") {
+			res.status(200).send(ApiSpec.buildAuditUsageMarkdown({baseUrl: resolveSpecBaseUrl(req), pageSize: AuditLog.AUDIT_PAGE_SIZE}));
+			return;
+		}
 		res.status(200).send(ApiSpec.buildUsageMarkdown({
 			baseUrl: resolveSpecBaseUrl(req),
 			vectorSearchEnabled: VectorSearch.isEnabled(),
@@ -4165,7 +4217,8 @@ app.get(BASE_URL_PATH + 'api/apikeys', requireAuth, requireSession, async (req, 
 });
 
 // キーに設定できるロールは「発行者の現在のロール以下」に限る(adminロールのユーザーも、
-// キー自体はreadwriteまでしか発行できない。API_KEY_ROLE_RANK は上の resolveAuth の前で定義)
+// キー自体はreadwriteまでしか発行できない。API_KEY_ROLE_RANK は上の resolveAuth の前で定義)。
+// 監査ログを読むだけのキー(audit)は別枠で、管理者だけが発行できる
 
 /**
  * APIキー発行 (平文キーはこのレスポンスでのみ取得可能)
@@ -4178,10 +4231,17 @@ app.post(BASE_URL_PATH + 'api/apikeys', requireAuth, requireSession, async (req,
 		const role = String(req.body.role || "").trim();
 		const expiryOption = String(req.body.expiryOption || "").trim();
 		if (!ApiKeys.isValidApiKeyRole(role)) {
-			res.status(400).json({error: "role must be readonly or readwrite"});
+			res.status(400).json({error: "role must be readonly, readwrite or audit"});
 			return;
 		}
-		if (API_KEY_ROLE_RANK[role] > API_KEY_ROLE_RANK[req.authData.role]) {
+		// 監査ログを読むだけのキーは、強さの並びの外。全員ぶんの監査ログを読めるので、管理者だけが発行できる
+		if (role === ApiKeys.AUDIT_KEY_ROLE) {
+			if (req.authData.role !== AllowedUsers.ROLES.ADMIN) {
+				recordDenied(req);
+				res.status(403).json({error: "監査ログのキーは管理者だけが発行できます", code: "admin_required"});
+				return;
+			}
+		} else if (API_KEY_ROLE_RANK[role] > API_KEY_ROLE_RANK[req.authData.role]) {
 			res.status(403).json({error: "自分のロールより高い権限のAPIキーは発行できません"});
 			return;
 		}
@@ -4746,8 +4806,9 @@ app.put(BASE_URL_PATH + 'api/admin/work-guides/:scope', requireAuth, requireAdmi
 /**
  * 監査ログ(全員ぶん。新しい順)。?range=1d|7d|30d&user=&action=&target=&before=
  * → {entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore}
+ * 画面(管理者)のほか、監査ログを読むだけのキー(audit)でも読める。ほかのキーでは読めない
  */
-app.get(BASE_URL_PATH + 'api/admin/audit', requireAuth, requireAdmin, async (req, res) => {
+app.get(BASE_URL_PATH + 'api/admin/audit', requireAuth, requireAdminOrAuditKey, async (req, res) => {
 	try {
 		setHTTPHeaders(res);
 		const pick = (name, fallback = "") => (req.query[name] == null ? fallback : req.query[name]);

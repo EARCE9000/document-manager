@@ -75,7 +75,7 @@ const {server} = require("../../app/server.js");
 		const tables = [
 			"document_tags", "project_documents", "project_folders", "projects",
 			"audit_log", "api_keys", "allowed_users", "tag_order", "vector_search_settings",
-			"documents", "sessions", "session_revocations", "work_guides"
+			"documents", "document_contents", "sessions", "session_revocations", "work_guides"
 		];
 		for (const table of tables) {
 			await ds.run(`DELETE FROM ${table}`);
@@ -160,7 +160,11 @@ const {server} = require("../../app/server.js");
 		// 権限を変えたときのAPIキーの権限の試験用(auth.spec.js)。readwrite のキーに加え、readonly のキーも持つ
 		roleTarget: await makeTarget("role-change@example.com", "readwrite", 0),
 		// 旧い口(api/allowed_users)で外す試験用(auth.spec.js)
-		legacyRemoveTarget: await makeTarget("legacy-remove@example.com", "readwrite", 1)
+		legacyRemoveTarget: await makeTarget("legacy-remove@example.com", "readwrite", 1),
+		// 監査ログを読むだけのキー(audit-key.spec.js)。この人の権限を下げて、キーが止まることを確かめる
+		auditOwner: await makeTarget("audit-owner@example.com", "admin", 1),
+		// 管理者でない人は audit のキーを発行できないことを確かめる(audit-key.spec.js)
+		auditNonAdmin: await makeTarget("audit-nonadmin@example.com", "readwrite", 1)
 	};
 	// 期限切れのキーをまとめて消す試験用(auth.spec.js と api-key-expired.e2e.js)。
 	// 上の owner の期限切れのキー(keys.expired)は他の試験で使うので、消してよい利用者を別に用意する。

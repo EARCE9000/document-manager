@@ -10,10 +10,15 @@
  * キーは「貼った先に平文で残る」運用を前提に、既定では有効期限を持たせる(当日限り/30日/90日)。
  * 最長でも1年で失効する(無期限キーは発行できない。漏えいしたキットが際限なく使われるのを防ぐため)。
  * スクリプト・常駐ツール等から継続利用する場合は、期限切れ前に発行し直す。キーには発行時に選んだロール
- * (readonly/readwrite。adminキーは発行不可)を記録する。
+ * (readonly/readwrite/audit。adminキーは発行不可)を記録する。
  * キーで使える権限は、記録したロールと発行者のいまのロールの低いほう(server.js の resolveAuth)。
  * 発行者を閲覧のみに下げると、キーもすぐ閲覧のみになる。発行者を台帳から外すと、キーは止める
  * (server.js の revokeUserAccess。入れ直しても、前のキーは使えない)。
+ *
+ * audit は、監査ログ(GET api/admin/audit)を読むだけのキー。別のサービスが全員ぶんの監査ログを
+ * 定期に読むために使う。readonly < readwrite の強さの並びには入れない別枠で、ほかの口はすべて断る。
+ * 発行できるのは管理者だけで、使うたびに発行者がいまも管理者であることを確かめる(server.js の resolveAuth)。
+ * 期限の決まり(最長1年)は、ほかのキーと同じ。
  */
 
 const crypto = require("crypto");
@@ -23,7 +28,9 @@ const ds = require("./datastore.js");
 const AllowedUsers = require("./allowed-users.js");
 
 const API_KEY_PREFIX = "dm_";
-const API_KEY_ROLES = Object.freeze([AllowedUsers.ROLES.READONLY, AllowedUsers.ROLES.READWRITE]);
+// 監査ログを読むだけのキー(上の注)。利用者のロール(allowed_users)には無い、キーだけの値
+const AUDIT_KEY_ROLE = "audit";
+const API_KEY_ROLES = Object.freeze([AllowedUsers.ROLES.READONLY, AllowedUsers.ROLES.READWRITE, AUDIT_KEY_ROLE]);
 const isValidApiKeyRole = (role) => API_KEY_ROLES.includes(role);
 
 const EXPIRY_OPTIONS = Object.freeze({
@@ -141,6 +148,7 @@ const SQL_REVOKE_API_KEYS_BY_OWNER = `
 
 module.exports.EXPIRY_OPTIONS = EXPIRY_OPTIONS;
 module.exports.API_KEY_ROLES = API_KEY_ROLES;
+module.exports.AUDIT_KEY_ROLE = AUDIT_KEY_ROLE;
 module.exports.isValidApiKeyRole = isValidApiKeyRole;
 module.exports.isValidExpiryOption = isValidExpiryOption;
 module.exports.calculateExpiresAt = calculateExpiresAt;
@@ -164,7 +172,7 @@ module.exports.capUnlimitedKeys = async () => {
 
 /**
  * 新しいAPIキーを発行する。平文キーはこの戻り値でのみ取得可能。
- * role(readonly/readwrite)とexpiryOption(today/30d/90d/365d)は呼び出し元(server.js)で
+ * role(readonly/readwrite/audit)とexpiryOption(today/30d/90d/365d)は呼び出し元(server.js)で
  * 発行者の現在のロールと突き合わせた上で渡すこと。ここでは値の形式だけを検証する。
  */
 module.exports.createApiKey = async (label, role, expiryOption, createdBy) => {

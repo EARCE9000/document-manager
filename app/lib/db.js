@@ -13,6 +13,7 @@
  * (旧ファイルをATTACHして、テーブルごとにコピーする。v22 からは、両方にある列を名前で合わせて全部の表を写す
  * copyAllTables を使い、列の列挙は要らない)。
  * v22 で、文書の本文(content_text)を documents から document_contents へ分けた(createSchema の注)。
+ * v23 で、api_keys.role に audit(監査ログを読むだけのキー)を足した(SQLite は CHECK を後から変えられないため版を上げる)。
  */
 
 const path = require("path");
@@ -31,7 +32,7 @@ if (!process.env.SQLITE_TMPDIR) process.env.SQLITE_TMPDIR = DB_DIR;
 
 const Database = require("better-sqlite3");
 
-const SCHEMA_VERSION = 22;
+const SCHEMA_VERSION = 23;
 
 // v1のみ既存デプロイ互換のため無印ファイル名。v2以降は _v{N} を付ける
 const dbFileNameForVersion = (version) => (version === 1 ? "document_manager.sqlite" : `document_manager_v${version}.sqlite`);
@@ -167,7 +168,8 @@ const createSchema = (targetDb) => {
 			id TEXT PRIMARY KEY,
 			label TEXT NOT NULL,
 			key_hash TEXT NOT NULL UNIQUE,
-			role TEXT NOT NULL CHECK (role IN ('readonly', 'readwrite')),
+			-- audit は監査ログを読むだけのキー(lib/api-keys.js の注)
+			role TEXT NOT NULL CHECK (role IN ('readonly', 'readwrite', 'audit')),
 			created_by TEXT,
 			created_at TEXT NOT NULL DEFAULT (datetime('now')),
 			expires_at TEXT NOT NULL,
@@ -545,6 +547,16 @@ const copyAllTables = (newDb) => {
 // 新バージョンで追加されたテーブル(tag_order等)はコピー元に存在しないため対象外とし、
 // createSchema()で空のまま作られたものをそのまま使う
 const MIGRATIONS = {
+	// v23: api_keys.role の CHECK に audit を足す(createSchema の api_keys)。表の形はほかに変わらないので、すべてそのまま写す。
+	// 全文検索の索引は写さず、起動時に本文から作り直す(アクティブな文書だけ)
+	23: (newDb, oldDbPath) => {
+		newDb.prepare("ATTACH DATABASE ? AS old").run(oldDbPath);
+		try {
+			newDb.transaction(() => copyAllTables(newDb))();
+		} finally {
+			newDb.exec("DETACH DATABASE old");
+		}
+	},
 	// v22: 文書の本文を documents から document_contents へ分ける(createSchema の document_contents の注)。
 	// それ以外の表は、すべてそのまま写す。全文検索の索引は写さず、起動時に本文から作り直す(アクティブな文書だけ)
 	22: (newDb, oldDbPath) => {

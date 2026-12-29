@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	id TEXT PRIMARY KEY,
 	label TEXT NOT NULL,
 	key_hash TEXT NOT NULL UNIQUE,
-	role TEXT NOT NULL CHECK (role IN ('readonly', 'readwrite')),
+	role TEXT NOT NULL CHECK (role IN ('readonly', 'readwrite', 'audit')),
 	created_by TEXT,
 	created_at TEXT NOT NULL,
 	expires_at TEXT NOT NULL,
@@ -490,6 +490,12 @@ const MIGRATIONS = [
 		DROP INDEX IF EXISTS idx_documents_content_text_trgm;
 		ALTER TABLE documents DROP COLUMN IF EXISTS content_text;
 		CREATE INDEX IF NOT EXISTS idx_document_contents_content_text_trgm ON document_contents USING gin (content_text gin_trgm_ops);
+	`},
+	// v23: APIキーの権限に audit(監査ログを読むだけ。lib/api-keys.js の注)を足す。
+	// 名前を付けずに書いた CHECK は、Postgres が api_keys_role_check と名付ける
+	{version: 23, sql: `
+		ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_role_check;
+		ALTER TABLE api_keys ADD CONSTRAINT api_keys_role_check CHECK (role IN ('readonly', 'readwrite', 'audit'));
 	`}
 ];
 

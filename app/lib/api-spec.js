@@ -15,7 +15,9 @@
  */
 
 // ロール: public(認証不要) / readonly(ログインかAPIキー) / readwrite / admin
-// admin の操作はAPIキー(readonly/readwriteのみ発行可)からは実行できない
+// admin の操作はAPIキー(readonly/readwriteのみ発行可)からは実行できない。
+// 例外は auditKey: true を付けた操作(監査ログ)で、監査ログを読むだけのキー(audit)からも読める。
+// audit のキーは、その操作のほかはすべて 403(code: audit_only_key)になる
 const ROLE_NOTES = {
 	readwrite: "要 admin/readwrite ロール",
 	admin: "要 admin ロール(APIキーからは実行不可)"
@@ -787,8 +789,12 @@ const OPERATIONS = [
 	{id: "listApiKeys", method: "get", path: "/api/apikeys", role: "readonly", tag: "APIキー", summary: "自分が発行したAPIキーの一覧", description: "各キーに、最後に使ったクライアント(`lastClient`。User-Agent)、それが同梱の Skill ならその版(`clientVersion`)と、配っている版より古いか(`clientOutdated`)を含む", aiGuide: false, sessionOnly: true},
 	{
 		id: "createApiKey", method: "post", path: "/api/apikeys", role: "readonly", tag: "APIキー", summary: "APIキーの発行", aiGuide: false, sessionOnly: true,
-		description: "画面(ログイン)からのみ実行できる。APIキーでの呼び出しは403。ロールは発行者自身のロール以下(readonly/readwriteのみ。adminキーは発行不可)。有効期限は today/30d/90d/365d(無期限キーは発行できない。最長1年)",
-		body: {schema: {type: "object", required: ["role", "expiryOption"], properties: {label: {type: "string"}, role: {enum: ["readonly", "readwrite"]}, expiryOption: {enum: ["today", "30d", "90d", "365d"]}}}}
+		description: "画面(ログイン)からのみ実行できる。APIキーでの呼び出しは403。ロールは発行者自身のロール以下(readonly/readwriteのみ。adminキーは発行不可)。"
+			+ "`audit` は監査ログ(`GET /api/admin/audit`)を読むだけのキーで、強さの並びの外にある。管理者だけが発行でき(ほかは 403 `admin_required`)、"
+			+ "使うときも発行者がいまも管理者でなければ 403 `admin_required`。ほかの口はすべて 403 `audit_only_key`。"
+			+ "有効期限は today/30d/90d/365d(無期限キーは発行できない。最長1年。audit も同じ)",
+		body: {schema: {type: "object", required: ["role", "expiryOption"], properties: {label: {type: "string"}, role: {enum: ["readonly", "readwrite", "audit"]}, expiryOption: {enum: ["today", "30d", "90d", "365d"]}}}},
+		responses: {403: "APIキーからの呼び出し、自分より高いロール、管理者でない人の audit(`code: admin_required`)"}
 	},
 	{id: "revokeExpiredApiKeys", method: "delete", path: "/api/apikeys/expired", role: "readonly", tag: "APIキー", summary: "期限の切れた自分のAPIキーをまとめて失効", description: "自分が発行したキーのうち、期限の切れたものだけを失効させ、一覧から消す(期限内のキーには触れない)。失効させた数を `revoked` で返す", aiGuide: false, sessionOnly: true},
 	{id: "revokeApiKey", method: "delete", path: "/api/apikeys/:id", role: "readonly", tag: "APIキー", summary: "自分が発行したAPIキーの失効", aiGuide: false, sessionOnly: true},
@@ -843,8 +849,10 @@ const OPERATIONS = [
 	},
 	{
 		id: "listAdminAudit", method: "get", path: "/api/admin/audit", role: "admin", tag: "利用者管理", summary: "監査ログ(全員ぶん。新しい順)", aiGuide: false,
+		auditKey: true,
 		description: "`{entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore}`。"
-			+ "`result` は success / denied(権限で断った)/ failed、`via` は screen / apikey。`nextBefore` があれば `before` に入れて続きを読む",
+			+ "`result` は success / denied(権限で断った)/ failed、`via` は screen / apikey。`nextBefore` があれば `before` に入れて続きを読む。"
+			+ "画面(管理者)のほか、監査ログを読むだけのAPIキー(`audit`)で読める。readonly/readwrite のキーでは読めない(403)",
 		params: [
 			{name: "range", in: "query", description: "1d / 7d(既定)/ 30d"},
 			{name: "user", in: "query", description: "利用者(メールアドレスの部分一致)"},
@@ -852,7 +860,7 @@ const OPERATIONS = [
 			{name: "target", in: "query", description: "対象(名前・ID の部分一致)"},
 			{name: "before", in: "query", description: "前の応答の `nextBefore`"}
 		],
-		responses: {400: "期間・絞り込みの形が違う"}
+		responses: {400: "期間・絞り込みの形が違う", 403: "管理者でない・readonly/readwrite のキー・発行者が管理者でなくなった audit のキー(`code: admin_required`)"}
 	},
 	{
 		id: "getWorkGuides", method: "get", path: "/api/work-guides", role: "readonly", tag: "作業の手引き",
@@ -1468,6 +1476,54 @@ const buildSourcesTable = ({base, version, clientVersion, today}) => [
 	`| サーバーの版の確認 | - | \`GET ${base}/api/version\` (認証不要・数十バイト) |`
 ].join("\n");
 
+/**
+ * 監査ログを読むだけのAPIキー(audit)の利用ガイド。画面で audit のキーを発行したときの「AIチャット貼り付け用」と、
+ * GET api/usage.md?for=audit(画面のログインから)で使う。audit のキーは api/usage.md を読めない(監査ログのほかは 403)ので、
+ * 渡す文だけで読めるようにする。絞り込みの説明は OPERATIONS の listAdminAudit から作る(1 か所で直す)
+ */
+module.exports.buildAuditUsageMarkdown = ({baseUrl, pageSize = 100}) => {
+	const base = String(baseUrl).replace(/\/$/, "");
+	const op = OPERATIONS.find((item) => item.id === "listAdminAudit");
+	const params = op.params.map((param) => `| \`${param.name}\` | ${param.description} |`).join("\n");
+	return `# Document Manager 監査ログの読み方(監査ログを読むだけのAPIキー)
+
+このAPIキーで読めるのは、Document Manager の監査ログ(全員ぶんの操作の記録。新しい順)だけです。
+
+- ベースURL: ${base}
+- 認証: HTTPヘッダー \`Authorization: Bearer <APIキー>\`
+- 呼べるのは \`GET ${base}/api/admin/audit\` だけです。ほかの口(文書・利用ガイド・版の確認なども含む)は 403 \`{"code": "audit_only_key"}\` になります
+- 発行した人が管理者でなくなると 403 \`{"code": "admin_required"}\`、台帳から外れると 401 になります。管理者に新しいキーを発行し直してもらってください
+- 有効期限は最長1年です。切れると 401 になります。続けて使うときは、期限の前に管理者が画面で発行し直します
+
+## 絞り込み(クエリ)
+
+| 名前 | 内容 |
+| --- | --- |
+${params}
+
+## 応答
+
+\`{entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore, range}\`
+
+- \`at\` は ISO 8601(UTC)。\`result\` は success / denied(権限で断った)/ failed。\`via\` は screen(画面のログイン)/ apikey。\`keyRole\` は APIキーの権限
+- \`actions\` は操作の名前(\`value\`)と画面の表記(\`label\`)の一覧。\`action\` の絞り込みには \`value\` を使う
+- 1 回に最大 ${pageSize} 件(\`limit\`)。\`nextBefore\` が null でなければ、\`before\` に入れて続きを読む。null なら終わり
+
+## 例
+
+\`\`\`bash
+curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=1d"
+curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=1d&before=<前の応答の nextBefore>"
+\`\`\`
+
+## 注意
+
+- 監査ログには、利用者のメールアドレスと接続元のIPアドレスが入っています。報告資料に載せる範囲は、利用者に確認してください
+- 定期に読むときは、読む間隔に合う \`range\` を選び(毎日なら \`1d\`)、\`nextBefore\` が null になるまで続けて読んでください
+- このキーで書き込みはできません。ほかの操作が要るときは、別のキーを発行してもらってください
+`;
+};
+
 module.exports.buildUsageMarkdown = ({baseUrl, vectorSearchEnabled, mockupsEnabled, miroEnabled = false, version, clientVersion}) => {
 	const base = String(baseUrl).replace(/\/$/, "");
 	// 無効な機能は載せない。載っていると、AIが呼んで503を食う(意味検索と同じ扱い)。Miro は連携が無い環境では載せない
@@ -1594,7 +1650,9 @@ module.exports.buildOpenApi = ({baseUrl, vectorSearchEnabled, mockupsEnabled, mi
 			...(op.description ? {description: op.description} : {}),
 			tags: [op.tag],
 			"x-role": op.role,
-			"x-api-key-usable": op.role !== "admin" && op.sessionOnly !== true,
+			"x-api-key-usable": (op.role !== "admin" || op.auditKey === true) && op.sessionOnly !== true,
+			// 監査ログを読むだけのキー(audit)で呼べる口。audit のキーは、ここに true の口のほかはすべて 403(audit_only_key)
+			...(op.auditKey === true ? {"x-api-key-roles": ["audit"]} : {}),
 			...(parameters.length > 0 ? {parameters} : {}),
 			...(op.body ? {
 				requestBody: {

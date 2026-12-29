@@ -100,8 +100,8 @@ test("v21 から最新化すると、本文が document_contents へ移り、全
 	try {
 		initDbInDir(dataDir);
 		const current = Math.max(...versionFiles(dbDir));
-		assert.equal(current, 22);
-		const currentPath = path.join(dbDir, "document_manager_v22.sqlite");
+		assert.ok(current >= 22);
+		const currentPath = path.join(dbDir, `document_manager_v${current}.sqlite`);
 		const v21Path = path.join(dbDir, "document_manager_v21.sqlite");
 		fs.copyFileSync(currentPath, v21Path);
 
@@ -148,6 +148,54 @@ test("v21 から最新化すると、本文が document_contents へ移り、全
 		}
 		// 旧ファイルはそのまま残る(すぐ戻せるように)
 		assert.ok(fs.existsSync(v21Path));
+	} finally {
+		try { fs.rmSync(dataDir, {recursive: true, force: true, maxRetries: 3}); } catch {}
+	}
+});
+
+// v23: APIキーの権限に audit(監査ログを読むだけ)を足した。SQLite は CHECK を後から変えられないので、
+// v22 の形(role が readonly/readwrite だけの CHECK)のファイルから最新化して、キーが残り、audit が入るようになることを確かめる
+test("v22 から最新化すると、APIキーが残り、audit のキーを入れられるようになる", () => {
+	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-mig-v23-"));
+	const dbDir = path.join(dataDir, "db");
+	try {
+		initDbInDir(dataDir);
+		const current = Math.max(...versionFiles(dbDir));
+		assert.ok(current >= 23);
+		const currentPath = path.join(dbDir, `document_manager_v${current}.sqlite`);
+		const v22Path = path.join(dbDir, "document_manager_v22.sqlite");
+		fs.copyFileSync(currentPath, v22Path);
+
+		// v22 の形にする: api_keys の CHECK に audit が無い
+		const old = new Database(v22Path);
+		const createSql = old.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'api_keys'").get().sql;
+		assert.ok(createSql.includes("'readonly', 'readwrite', 'audit'"));
+		old.exec("DROP TABLE api_keys");
+		old.exec(createSql.replace("'readonly', 'readwrite', 'audit'", "'readonly', 'readwrite'"));
+		const insertKey = old.prepare("INSERT INTO api_keys (id, label, key_hash, role, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+		insertKey.run("key-rw", "rw", "hash-rw", "readwrite", "someone@example.com", "2026-12-01T00:00:00Z", "2027-12-01T00:00:00Z");
+		assert.throws(() => insertKey.run("key-audit", "audit", "hash-audit", "audit", "someone@example.com", "2026-12-01T00:00:00Z", "2027-12-01T00:00:00Z"), /CHECK/);
+		old.pragma("wal_checkpoint(TRUNCATE)");
+		old.close();
+		for (const suffix of ["", "-wal", "-shm"]) {
+			try { fs.rmSync(currentPath + suffix); } catch {}
+		}
+
+		initDbInDir(dataDir);
+
+		const neu = new Database(currentPath);
+		try {
+			assert.deepEqual(neu.prepare("SELECT id, role FROM api_keys").all().map((r) => ({...r})), [{id: "key-rw", role: "readwrite"}]);
+			neu.prepare("INSERT INTO api_keys (id, label, key_hash, role, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("key-audit", "audit", "hash-audit", "audit", "someone@example.com", "2026-12-01T00:00:00Z", "2027-12-01T00:00:00Z");
+			assert.equal(neu.prepare("SELECT role FROM api_keys WHERE id = ?").get("key-audit").role, "audit");
+			// 知らない値は、これまでどおり断る
+			assert.throws(() => neu.prepare("INSERT INTO api_keys (id, label, key_hash, role, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+				.run("key-admin", "admin", "hash-admin", "admin", "someone@example.com", "2026-12-01T00:00:00Z", "2027-12-01T00:00:00Z"), /CHECK/);
+		} finally {
+			neu.close();
+		}
+		assert.ok(fs.existsSync(v22Path));
 	} finally {
 		try { fs.rmSync(dataDir, {recursive: true, force: true, maxRetries: 3}); } catch {}
 	}
