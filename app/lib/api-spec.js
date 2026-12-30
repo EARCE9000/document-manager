@@ -854,11 +854,11 @@ const OPERATIONS = [
 			+ "`result` は success / denied(権限で断った)/ failed、`via` は screen / apikey。`nextBefore` があれば `before` に入れて続きを読む。"
 			+ "画面(管理者)のほか、監査ログを読むだけのAPIキー(`audit`)で読める。readonly/readwrite のキーでは読めない(403)",
 		params: [
-			{name: "range", in: "query", description: "1d / 7d(既定)/ 30d"},
+			{name: "range", in: "query", description: "1d / 7d(既定)/ 30d / 90d(いまから遡る期間)"},
 			{name: "user", in: "query", description: "利用者(メールアドレスの部分一致)"},
 			{name: "action", in: "query", description: "操作(`actions[].value`)"},
 			{name: "target", in: "query", description: "対象(名前・ID の部分一致)"},
-			{name: "before", in: "query", description: "前の応答の `nextBefore`"}
+			{name: "before", in: "query", description: "前の応答の `nextBefore`。ID を空にした `日時|`(例: `2026-12-01T00:00:00Z|`)なら、その日時より古い行から読む(目的の日へ直接進む。`range` の期間の中だけ)"}
 		],
 		responses: {400: "期間・絞り込みの形が違う", 403: "管理者でない・readonly/readwrite のキー・発行者が管理者でなくなった audit のキー(`code: admin_required`)"}
 	},
@@ -1514,12 +1514,15 @@ ${params}
 \`\`\`bash
 curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=1d"
 curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=1d&before=<前の応答の nextBefore>"
+# 11 月分を読む: 12 月 1 日 0 時(UTC)より古い行から読み始め、11 月 1 日より前の行が出たら止める
+curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=90d&before=2026-12-01T00:00:00Z|"
 \`\`\`
 
 ## 注意
 
 - 監査ログには、利用者のメールアドレスと接続元のIPアドレスが入っています。報告資料に載せる範囲は、利用者に確認してください
 - 定期に読むときは、読む間隔に合う \`range\` を選び(毎日なら \`1d\`)、\`nextBefore\` が null になるまで続けて読んでください
+- \`range\` は、いまから遡る期間です(最長 \`90d\`)。過去の月をさかのぼるときは \`range=90d\` にし、\`before\` に \`日時|\`(ID は空)を入れると、その日時より古い行から読めます。90 日より前は読めません
 - このキーで書き込みはできません。ほかの操作が要るときは、別のキーを発行してもらってください
 `;
 };

@@ -86,7 +86,7 @@
 | `PUT api/admin/users/{email}` | `{role}`。台帳に無ければ 404、最後の管理者を下げるのは 409 |
 | `DELETE api/admin/users/{email}` | 外して `{email, sessions, apiKeys}` を返す(止めた数)。最後の管理者は 409 |
 | `GET api/admin/sessions` ・ `/history` ・ `POST /revoke` | `api/sessions` と同じ処理 |
-| `GET api/admin/audit` | `?range=1d\|7d\|30d&user=&action=&target=&before=` → `{entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions, limit, nextBefore}` |
+| `GET api/admin/audit` | `?range=1d\|7d\|30d\|90d&user=&action=&target=&before=` → `{entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions, limit, nextBefore}` |
 | `GET api/server-status` | 版・起動時刻・DB に加えて `rateLimit`・`features`・`security`・`extra` |
 | `PUT api/server-status/rate-limit` | `{authenticated \| anonymous: 回数}` → 新しい `rateLimit`。範囲の外は 400 |
 | `PUT api/server-status/features/{key}` | `{enabled}`。構成で決まる機能は 400、知らない機能は 404 |

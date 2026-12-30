@@ -982,13 +982,13 @@
 
 	// ======================================================================
 	// 監査ログ(全員ぶん)
-	//   GET {base}?range=1d|7d|30d&user=&action=&target=&before=   (range は、いまから遡る 24 時間・7 日・30 日)
+	//   GET {base}?range=1d|7d|30d|90d&user=&action=&target=&before=   (range は、いまから遡る 24 時間・7 日・30 日・90 日)
 	//     → {entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore}
 	//   result は success / denied / failed、via は screen / apikey。nextBefore があれば、その続きがある
 	// ======================================================================
 
 	var RESULT = {success: ["completed", "Success"], denied: ["failed", "Denied"], failed: ["failed", "Error"]};
-	var RANGES = [["1d", "直近24時間"], ["7d", "直近7日間"], ["30d", "直近30日間"]];   // どれも、いまから遡る期間
+	var RANGES = [["1d", "直近24時間"], ["7d", "直近7日間"], ["30d", "直近30日間"], ["90d", "直近90日間"]];   // どれも、いまから遡る期間
 
 	function AdminAudit(root) { Api.call(this, root); this.range = "7d"; this.entries = []; this.actions = []; }
 	AdminAudit.prototype = Object.create(Api.prototype);

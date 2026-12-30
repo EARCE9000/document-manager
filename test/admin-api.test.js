@@ -95,8 +95,44 @@ test("監査ログ: 100 件を超えたら nextBefore で続きを読める。�
 	assert.equal(new Set(ids).size, 150, "全部の行が、1 回ずつ出る");
 });
 
+test("監査ログ: 90d は 31〜90 日前の記録も返し、90 日より前は返さない", async () => {
+	await ds.run("DELETE FROM audit_log");
+	const daysAgo = (n) => minutesAgo(n * 24 * 60);
+	await insert({at: daysAgo(5), target: "5 日前"});
+	await insert({at: daysAgo(31), target: "31 日前"});
+	await insert({at: daysAgo(89), target: "89 日前"});
+	await insert({at: daysAgo(91), target: "91 日前"});
+	assert.deepEqual((await AuditLog.listAll({range: "30d", now: NOW})).entries.map((e) => e.target), ["5 日前"]);
+	const quarter = await AuditLog.listAll({range: "90d", now: NOW});
+	assert.equal(quarter.range, "90d");
+	assert.deepEqual(quarter.entries.map((e) => e.target), ["5 日前", "31 日前", "89 日前"]);
+});
+
+test("監査ログ: before に「日時|」(ID は空)を渡すと、その日時より古い行から読める", async () => {
+	await ds.run("DELETE FROM audit_log");
+	// NOW は 2026-10-24T12:00Z。9 月の行と 10 月の行を入れ、10 月 1 日 0 時より古い行(9 月分)へ直接進む
+	await insert({id: "oct-02", at: "2026-10-02T00:00:00.000Z", target: "10 月 2 日"});
+	await insert({id: "oct-01", at: "2026-10-01T00:00:00.000Z", target: "10 月 1 日 0 時ちょうど"});
+	await insert({id: "sep-30", at: "2026-09-30T23:59:59.999Z", target: "9 月 30 日"});
+	await insert({id: "sep-10", at: "2026-09-10T08:00:00.000Z", target: "9 月 10 日"});
+	const september = ["9 月 30 日", "9 月 10 日"];
+	const read = async (before) => (await AuditLog.listAll({range: "90d", before, now: NOW})).entries.map((e) => e.target);
+	assert.deepEqual(await read("2026-10-01T00:00:00.000Z|"), september, "その日時ちょうどの行は入れない");
+	assert.deepEqual(await read("2026-10-01T00:00:00Z|"), september, "ミリ秒を省いても同じ");
+	assert.deepEqual(await read("2026-10-01T09:00:00+09:00|"), september, "タイムゾーン付きは UTC にそろえる");
+	assert.deepEqual(await read("2026-10-01|"), september, "日付だけは UTC の 0 時");
+	// range の期間の外(90 日より前)は、before を付けても返さない
+	await insert({at: "2026-07-01T00:00:00.000Z", target: "7 月 1 日"});
+	assert.deepEqual(await read("2026-08-01T00:00:00Z|"), []);
+	// 日時として読めない値は 400
+	for (const bad of ["yesterday|", "|", "2026-13-01|"]) {
+		await assert.rejects(AuditLog.listAll({range: "90d", before: bad, now: NOW}), (err) => err.status === 400, bad);
+	}
+});
+
 test("監査ログ: 正しくない絞り込みは 400 の元(status 400 の Error)", async () => {
 	await assert.rejects(AuditLog.listAll({range: "2d"}), (err) => err.status === 400);
+	await assert.rejects(AuditLog.listAll({range: "180d"}), (err) => err.status === 400, "90d より長い期間は無い");
 	await assert.rejects(AuditLog.listAll({user: ["a", "b"]}), (err) => err.status === 400, "同じ名前を 2 回渡したとき");
 	await assert.rejects(AuditLog.listAll({target: "x".repeat(201)}), (err) => err.status === 400);
 });

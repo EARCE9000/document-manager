@@ -271,6 +271,11 @@ test.describe("セッション・監査ログ(共通の形)", () => {
 			expect(["success", "denied", "failed"]).toContain(entry.result);
 		}
 		expect((await (await as(admin)).get("api/admin/audit?range=2d")).status()).toBe(400);
+		expect((await audit({range: "90d"})).entries.length).toBeGreaterThanOrEqual(body.entries.length);
+		// 「日時|」(ID は空)で、その日時より古い行へ直接進む。未来の日時なら全部、遠い過去なら何も無い
+		expect((await audit({range: "90d", before: "2999-01-01T00:00:00Z|"})).entries.length).toBeGreaterThan(0);
+		expect((await audit({range: "90d", before: "2000-01-01T00:00:00Z|"})).entries).toEqual([]);
+		expect((await (await as(admin)).get("api/admin/audit?range=90d&before=yesterday%7C")).status()).toBe(400);
 		expect((await (await as(admin)).get("api/admin/audit?user=a&user=b")).status()).toBe(400);
 	});
 

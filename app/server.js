@@ -4804,7 +4804,7 @@ app.put(BASE_URL_PATH + 'api/admin/work-guides/:scope', requireAuth, requireAdmi
 });
 
 /**
- * 監査ログ(全員ぶん。新しい順)。?range=1d|7d|30d&user=&action=&target=&before=
+ * 監査ログ(全員ぶん。新しい順)。?range=1d|7d|30d|90d&user=&action=&target=&before=
  * → {entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore}
  * 画面(管理者)のほか、監査ログを読むだけのキー(audit)でも読める。ほかのキーでは読めない
  */

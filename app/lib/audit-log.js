@@ -70,7 +70,7 @@ const MY_HISTORY_ACTIONS = Object.freeze(["upload", "delete", "restore", "projec
 
 // 管理画面の監査ログ: 1 回に返す件数と、選べる期間
 const AUDIT_PAGE_SIZE = 100;
-const AUDIT_RANGES = Object.freeze({"1d": 1, "7d": 7, "30d": 30});
+const AUDIT_RANGES = Object.freeze({"1d": 1, "7d": 7, "30d": 30, "90d": 90});
 const AUDIT_FILTER_MAX_LENGTH = 200;
 
 // 「人」が対象の操作(セッションの切断)。本人向けの履歴には混ぜず、管理画面で別に見せる
@@ -190,8 +190,9 @@ const targetOf = (row) => {
 /**
  * 管理画面の監査ログ(全員ぶん。新しい順)。
  * @param {{range?: string, user?: string, action?: string, target?: string, before?: string, now?: number}} query
- *   range は 1d / 7d / 30d(既定 7d。1d は直前の 24 時間)。user・target は部分一致(大文字と小文字は区別しない)、action は一致。
- *   before は前の応答の nextBefore(その行より古い物を返す)
+ *   range は 1d / 7d / 30d / 90d(既定 7d。1d は直前の 24 時間)。user・target は部分一致(大文字と小文字は区別しない)、action は一致。
+ *   before は前の応答の nextBefore(その行より古い物を返す)。ID を空にした「日時|」なら、その日時より古い行から返す
+ *   (目的の日へ直接進む。日時は ISO 8601 で、タイムゾーン付きでも UTC にそろえて比べる。range の期間の外は返さない)
  * @returns {Promise<{entries: object[], nextBefore: string|null, range: string}>}
  *   形が正しくない絞り込みは Error(status 400)
  */
@@ -220,8 +221,17 @@ module.exports.listAll = async ({range = "7d", user = "", action = "", target = 
 	}
 	if (before !== "") {
 		// 続きの目印は「日時|ID」。同じ日時の行があっても、取りこぼさず、重ねない
-		const at = before.split("|")[0];
+		let at = before.split("|")[0];
 		const id = before.slice(at.length + 1);
+		if (id === "") {
+			// 「日時|」(ID が空)は、その日時より古い行から。記録の日時(toISOString の形)と文字で比べるので、同じ形にそろえる。
+			// nextBefore(ID 付き)は記録の日時そのものなので、そろえずに使う
+			const parsed = /^\d{4}-\d{2}-\d{2}/.test(at) ? new Date(at) : new Date(NaN);
+			if (Number.isNaN(parsed.getTime())) {
+				throw Object.assign(new Error("before は前の応答の nextBefore か、「日時|」(例: 2026-12-01T00:00:00Z|)で指定してください"), {status: 400});
+			}
+			at = parsed.toISOString();
+		}
 		where.push("(created_at < ? OR (created_at = ? AND id < ?))");
 		params.push(at, at, id);
 	}
