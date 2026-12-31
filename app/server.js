@@ -329,9 +329,9 @@ const resolveAuth = async (req, res, next) => {
 			// 発行者が台帳から外れていれば、キーは通さない
 			const ownerRole = verifyResult.status === "ok" ? await AllowedUsers.getRole(verifyResult.row.created_by) : null;
 			if (ownerRole != null && verifyResult.row.role === ApiKeys.AUDIT_KEY_ROLE) {
-				// 監査ログを読むだけのキー(lib/api-keys.js の注)。強さの並び(lowerApiKeyRole)には入れない。
-				// 全員ぶんの監査ログを読めるので、発行者がいまも管理者であるときだけ通す(下げられたら、すぐ止まる)。
-				// 通す口は restrictAuditKey(下)が GET api/admin/audit だけに絞る
+				// 監査ログ用のキー(lib/api-keys.js の注)。強さの並び(lowerApiKeyRole)には入れない。
+				// 全員ぶんの監査ログと利用者の一覧を読めるので、発行者がいまも管理者であるときだけ通す(下げられたら、すぐ止まる)。
+				// 通す口は api/* の入口(AUDIT_KEY_ALLOWED_PATHS)が GET api/admin/audit・GET api/admin/users だけに絞る
 				if (ownerRole !== AllowedUsers.ROLES.ADMIN) {
 					req.authError = {status: 403, body: {error: "監査ログのキーは、発行した人が管理者のときだけ使えます", code: "admin_required"}};
 					next();
@@ -514,22 +514,23 @@ app.use(BASE_URL_PATH + 'api/', resolveAuth, apiRateLimiterAnonymous, apiRateLim
 	}
 	next();
 });
-// 監査ログを読むだけのキー(lib/api-keys.js の注)は、GET api/admin/audit だけを通す。
+// 監査ログ用のキー(lib/api-keys.js の注)は、GET api/admin/audit(監査ログ)と GET api/admin/users(利用者の一覧)だけを通す。
 // 個々の口の requireAuth/requireAdmin に任せず、ここで一律に断る(読むだけの口は requireAuth だけで
-// 通るので、口を足すたびに断り忘れが起きる。ここなら、新しい口も最初から断られる)
-const AUDIT_KEY_ALLOWED_PATH = "/admin/audit";
+// 通るので、口を足すたびに断り忘れが起きる。ここなら、新しい口も最初から断られる)。
+// 通す口の側でも requireAdminOrAuditKey を付ける(ここで通しても、口の requireAdmin が断るため)
+const AUDIT_KEY_ALLOWED_PATHS = Object.freeze(["/admin/audit", "/admin/users"]);
 app.use(BASE_URL_PATH + 'api/', (req, res, next) => {
 	if (req.authData?.auditKey !== true) {
 		next();
 		return;
 	}
-	if (req.method === "GET" && req.path.replace(/\/+$/, "") === AUDIT_KEY_ALLOWED_PATH) {
+	if (req.method === "GET" && AUDIT_KEY_ALLOWED_PATHS.includes(req.path.replace(/\/+$/, ""))) {
 		next();
 		return;
 	}
 	recordDenied(req);
 	setHTTPHeaders(res);
-	res.status(403).json({error: "このAPIキーは監査ログ(GET api/admin/audit)を読むためだけのものです", code: "audit_only_key"});
+	res.status(403).json({error: "このAPIキーは監査ログと利用者の一覧(GET api/admin/audit・GET api/admin/users)を読むためだけのものです", code: "audit_only_key"});
 });
 app.use(BASE_URL_PATH + 'login', loginRateLimiter);
 
@@ -924,7 +925,7 @@ const requireAdmin = (req, res, next) => {
 };
 
 /**
- * 監査ログを読む口の前段ミドルウェア。管理者に加え、監査ログを読むだけのキー(audit)を通す。
+ * 監査ログ・利用者の一覧を読む口の前段ミドルウェア。管理者に加え、監査ログ用のキー(audit)を通す。
  * audit のキーは、発行者がいまも管理者であることを resolveAuth で確かめてある
  */
 const requireAdminOrAuditKey = (req, res, next) => {
@@ -4058,7 +4059,7 @@ app.get(BASE_URL_PATH + 'api/usage.md', requireAuth, async (req, res) => {
 	try {
 		setHTTPHeaders(res);
 		res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-		// ?for=audit は、監査ログを読むだけのキーに渡す文(画面で audit のキーを発行したときのコピーで使う)
+		// ?for=audit は、監査ログ用のキーに渡す文(画面で audit のキーを発行したときのコピーで使う)
 		if (req.query.for === "audit") {
 			res.status(200).send(ApiSpec.buildAuditUsageMarkdown({baseUrl: resolveSpecBaseUrl(req), pageSize: AuditLog.AUDIT_PAGE_SIZE}));
 			return;
@@ -4218,7 +4219,7 @@ app.get(BASE_URL_PATH + 'api/apikeys', requireAuth, requireSession, async (req, 
 
 // キーに設定できるロールは「発行者の現在のロール以下」に限る(adminロールのユーザーも、
 // キー自体はreadwriteまでしか発行できない。API_KEY_ROLE_RANK は上の resolveAuth の前で定義)。
-// 監査ログを読むだけのキー(audit)は別枠で、管理者だけが発行できる
+// 監査ログ用のキー(audit。監査ログと利用者の一覧を読むだけ)は別枠で、管理者だけが発行できる
 
 /**
  * APIキー発行 (平文キーはこのレスポンスでのみ取得可能)
@@ -4234,7 +4235,7 @@ app.post(BASE_URL_PATH + 'api/apikeys', requireAuth, requireSession, async (req,
 			res.status(400).json({error: "role must be readonly, readwrite or audit"});
 			return;
 		}
-		// 監査ログを読むだけのキーは、強さの並びの外。全員ぶんの監査ログを読めるので、管理者だけが発行できる
+		// 監査ログ用のキーは、強さの並びの外。全員ぶんの監査ログと利用者の一覧を読めるので、管理者だけが発行できる
 		if (role === ApiKeys.AUDIT_KEY_ROLE) {
 			if (req.authData.role !== AllowedUsers.ROLES.ADMIN) {
 				recordDenied(req);
@@ -4567,8 +4568,12 @@ const ADMIN_EMAIL_MAX_LENGTH = 254;
 const ADMIN_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LAST_ADMIN_MESSAGE = "最後の管理者は、下げることも外すこともできません(先にほかの人を管理者にしてください)";
 
-/** 利用者の一覧。{users: [{email, role, addedBy, addedAt, lastLoginAt}], roles: [{value, label}], self} */
-app.get(BASE_URL_PATH + 'api/admin/users', requireAuth, requireAdmin, async (req, res) => {
+/**
+ * 利用者の一覧。{users: [{email, role, addedBy, addedAt, lastLoginAt}], roles: [{value, label}], self}
+ * 画面(管理者)のほか、監査ログ用のキー(audit)でも読める(月次の監査で利用者・権限・最終ログインを棚卸しするため)。
+ * self は、audit のキーではキーを発行した管理者。足す・変える・外す口は、これまでどおり管理者の画面だけ
+ */
+app.get(BASE_URL_PATH + 'api/admin/users', requireAuth, requireAdminOrAuditKey, async (req, res) => {
 	try {
 		setHTTPHeaders(res);
 		const users = (await AllowedUsers.listAllowedUsers()).map((row) => ({
@@ -4806,7 +4811,7 @@ app.put(BASE_URL_PATH + 'api/admin/work-guides/:scope', requireAuth, requireAdmi
 /**
  * 監査ログ(全員ぶん。新しい順)。?range=1d|7d|30d|90d&user=&action=&target=&before=
  * → {entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore}
- * 画面(管理者)のほか、監査ログを読むだけのキー(audit)でも読める。ほかのキーでは読めない
+ * 画面(管理者)のほか、監査ログ用のキー(audit)でも読める。ほかのキーでは読めない
  */
 app.get(BASE_URL_PATH + 'api/admin/audit', requireAuth, requireAdminOrAuditKey, async (req, res) => {
 	try {

@@ -689,7 +689,7 @@
 	};
 	var DEFAULT_ROLES = [{value: "admin", label: "管理者"}, {value: "readwrite", label: "編集可"}, {value: "readonly", label: "閲覧のみ"}];
 	var ROLE_BADGE = {admin: "processing", readwrite: "completed", readonly: "unknown"};
-	// APIキーの権限の表記。audit(監査ログを読むだけ)はキーだけにある値
+	// APIキーの権限の表記。audit(監査ログと利用者の一覧を読むだけ)はキーだけにある値
 	var KEY_ROLES = DEFAULT_ROLES.concat([{value: "audit", label: "監査ログ(audit)"}]);
 
 	function roleLabel(roles, value) {

@@ -15,8 +15,8 @@
  * 発行者を閲覧のみに下げると、キーもすぐ閲覧のみになる。発行者を台帳から外すと、キーは止める
  * (server.js の revokeUserAccess。入れ直しても、前のキーは使えない)。
  *
- * audit は、監査ログ(GET api/admin/audit)を読むだけのキー。別のサービスが全員ぶんの監査ログを
- * 定期に読むために使う。readonly < readwrite の強さの並びには入れない別枠で、ほかの口はすべて断る。
+ * audit は、監査ログ(GET api/admin/audit)と利用者の一覧(GET api/admin/users)を読むだけのキー。
+ * 別のサービスが全員ぶんの監査ログを定期に読み、利用者・権限・最終ログインを棚卸しするために使う。readonly < readwrite の強さの並びには入れない別枠で、ほかの口はすべて断る。
  * 発行できるのは管理者だけで、使うたびに発行者がいまも管理者であることを確かめる(server.js の resolveAuth)。
  * 期限の決まり(最長1年)は、ほかのキーと同じ。
  */
@@ -28,7 +28,7 @@ const ds = require("./datastore.js");
 const AllowedUsers = require("./allowed-users.js");
 
 const API_KEY_PREFIX = "dm_";
-// 監査ログを読むだけのキー(上の注)。利用者のロール(allowed_users)には無い、キーだけの値
+// 監査ログ用のキー(上の注。監査ログと利用者の一覧を読むだけ)。利用者のロール(allowed_users)には無い、キーだけの値
 const AUDIT_KEY_ROLE = "audit";
 const API_KEY_ROLES = Object.freeze([AllowedUsers.ROLES.READONLY, AllowedUsers.ROLES.READWRITE, AUDIT_KEY_ROLE]);
 const isValidApiKeyRole = (role) => API_KEY_ROLES.includes(role);

@@ -2148,7 +2148,7 @@
 <div id="apiKeyOverlay" class="modalOverlay" style="display:none;">
 	<div class="modalBox" id="apiKeyModalBox">
 		<p>APIキー管理</p>
-		<div class="docMeta">Claude Desktop等の自動化クライアントから、ブラウザログインなしでapiを呼び出すためのキーです。<code>Authorization: Bearer &lt;キー&gt;</code> ヘッダーで送信してください。有効期限は当日限り/30日/90日/1年から選べます(最長1年です。期限が切れたら新しいキーを発行してください。漏れた場合はすぐ失効させてください)。権限は発行時に選んだロールまでです(後から自分のロールが下がると、キーもその権限まで下がります)。管理者は、監査ログを読むだけのキー(audit)も発行できます。</div>
+		<div class="docMeta">Claude Desktop等の自動化クライアントから、ブラウザログインなしでapiを呼び出すためのキーです。<code>Authorization: Bearer &lt;キー&gt;</code> ヘッダーで送信してください。有効期限は当日限り/30日/90日/1年から選べます(最長1年です。期限が切れたら新しいキーを発行してください。漏れた場合はすぐ失効させてください)。権限は発行時に選んだロールまでです(後から自分のロールが下がると、キーもその権限まで下がります)。管理者は、監査ログと利用者の一覧を読むだけのキー(audit)も発行できます。</div>
 		<div id="apiKeyNewBox" style="display:none;"></div>
 		<div class="toolbarRow apiKeyCreateRow" style="margin: 10px 0 0;">
 			<button type="button" id="apiKeyExpirySummaryButton" class="apiKeyExpirySummaryButton"></button>
@@ -2156,7 +2156,7 @@
 			<button id="apiKeyCreateButton" type="button" class="modalButton save">発行</button>
 		</div>
 		<div id="apiKeyExpiryOptions" class="apiKeyExpiryOptionsRow" style="display:none;"></div>
-		<div id="apiKeyRoleNote" class="apiKeyRoleNote" hidden><strong>audit</strong> は、監査ログ(全員ぶんの操作の記録)を読むだけのキーです。別のサービスから定期に読むときに使います。文書の一覧・検索などほかの API は使えません。発行した人が管理者でなくなると使えなくなります。</div>
+		<div id="apiKeyRoleNote" class="apiKeyRoleNote" hidden><strong>audit</strong> は、監査ログ(全員ぶんの操作の記録)と利用者の一覧(権限・最終ログイン)を読むだけのキーです。別のサービスから定期に読むときに使います。利用者を足す・変える・外すことや、文書の一覧・検索などほかの API は使えません。発行した人が管理者でなくなると使えなくなります。</div>
 		<div class="toolbarRow" style="margin: 8px 0 10px;">
 			<input type="text" id="apiKeyLabelInput" placeholder="用途メモ(任意)" style="width:100%;">
 		</div>
@@ -5433,7 +5433,7 @@ const populateApiKeyRoleOptions = () => {
 	// readwrite/adminユーザーはreadwriteをデフォルトにする(readonlyしか選べないユーザーは
 	// 当然readonly一択)。自動化クライアント用途では書き込みも行うことが多いための既定値
 	const options = currentUserRole === "readonly" ? ["readonly"] : ["readwrite", "readonly"];
-	// audit(監査ログを読むだけ)は強さの並びの外で、管理者だけが発行できる(サーバーでも断る)
+	// audit(監査ログと利用者の一覧を読むだけ)は強さの並びの外で、管理者だけが発行できる(サーバーでも断る)
 	if (currentUserRole === "admin") options.push("audit");
 	apiKeyRoleInput.innerHTML = options.map((r, i) => `<option value="${r}" ${i === 0 ? "selected" : ""}>${r}</option>`).join("");
 	updateApiKeyRoleNote();
@@ -6016,12 +6016,12 @@ apiKeyOverlay.addEventListener("click", (ev) => {
 // 発行直後のAIチャット貼り付け用テキストを組み立てる。サーバーから取得した利用ガイド(api/usage.md)の
 // <APIキー>プレースホルダーを実際の値に差し替え、ロール・有効期限の注意書きを添える
 const buildApiKeyChatSnippet = async (apiKey, role, expiresAt) => {
-	// 監査ログを読むだけのキーは、文書の利用ガイドでなく監査ログの読み方を渡す(このキーでは api/usage.md を読めない)
+	// 監査ログ用のキーは、文書の利用ガイドでなく監査ログ・利用者の一覧の読み方を渡す(このキーでは api/usage.md を読めない)
 	if (role === "audit") {
 		const auditGuide = (await fetchAiUsageMarkdown({audit: true})).replaceAll("<APIキー>", apiKey);
-		return `Document Managerの監査ログを読むためのAPIキーを発行しました。以下の情報で監査ログを読んでください。
+		return `Document Managerの監査ログと利用者の一覧を読むためのAPIキーを発行しました。以下の情報で読んでください。
 
-- ロール: audit(監査ログを読むだけ。ほかのAPIは403になります)
+- ロール: audit(監査ログと利用者の一覧を読むだけ。ほかのAPIは403になります)
 - 有効期限: ${formatDateTime(expiresAt)}(これを過ぎると使えなくなります。続けて使う場合は、期限の前に新しいキーを発行してもらってください)
 
 ${auditGuide}`;
@@ -6913,7 +6913,7 @@ const helpCloseButton = document.getElementById("helpCloseButton");
 // AI向け利用ガイド(Markdown)はサーバーのAPI仕様(app/lib/api-spec.js)から取得する。
 // OpenAPI(api/openapi.json)と同じ定義から生成されるため、画面・AI・ツールで内容がずれない。
 // ベースURLは実際のアクセス元(location.href)を渡す(リバースプロキシ配下のBASE_PATHにも対応)
-// audit: true は、監査ログを読むだけのキーに渡す文(api/usage.md?for=audit)
+// audit: true は、監査ログ用のキーに渡す文(api/usage.md?for=audit)
 const fetchAiUsageMarkdown = async ({audit = false} = {}) => {
 	const baseUrl = new URL(".", window.location.href).href.replace(/\/$/, "");
 	const res = await fetch(`./api/usage.md?baseUrl=${encodeURIComponent(baseUrl)}${audit ? "&for=audit" : ""}`);

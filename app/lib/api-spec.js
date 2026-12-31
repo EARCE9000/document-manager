@@ -16,8 +16,8 @@
 
 // ロール: public(認証不要) / readonly(ログインかAPIキー) / readwrite / admin
 // admin の操作はAPIキー(readonly/readwriteのみ発行可)からは実行できない。
-// 例外は auditKey: true を付けた操作(監査ログ)で、監査ログを読むだけのキー(audit)からも読める。
-// audit のキーは、その操作のほかはすべて 403(code: audit_only_key)になる
+// 例外は auditKey: true を付けた操作(監査ログ・利用者の一覧)で、監査ログ用のキー(audit)からも読める。
+// audit のキーは、それらの操作のほかはすべて 403(code: audit_only_key)になる
 const ROLE_NOTES = {
 	readwrite: "要 admin/readwrite ロール",
 	admin: "要 admin ロール(APIキーからは実行不可)"
@@ -790,7 +790,7 @@ const OPERATIONS = [
 	{
 		id: "createApiKey", method: "post", path: "/api/apikeys", role: "readonly", tag: "APIキー", summary: "APIキーの発行", aiGuide: false, sessionOnly: true,
 		description: "画面(ログイン)からのみ実行できる。APIキーでの呼び出しは403。ロールは発行者自身のロール以下(readonly/readwriteのみ。adminキーは発行不可)。"
-			+ "`audit` は監査ログ(`GET /api/admin/audit`)を読むだけのキーで、強さの並びの外にある。管理者だけが発行でき(ほかは 403 `admin_required`)、"
+			+ "`audit` は監査ログ(`GET /api/admin/audit`)と利用者の一覧(`GET /api/admin/users`)を読むだけのキーで、強さの並びの外にある。管理者だけが発行でき(ほかは 403 `admin_required`)、"
 			+ "使うときも発行者がいまも管理者でなければ 403 `admin_required`。ほかの口はすべて 403 `audit_only_key`。"
 			+ "有効期限は today/30d/90d/365d(無期限キーは発行できない。最長1年。audit も同じ)",
 		body: {schema: {type: "object", required: ["role", "expiryOption"], properties: {label: {type: "string"}, role: {enum: ["readonly", "readwrite", "audit"]}, expiryOption: {enum: ["today", "30d", "90d", "365d"]}}}},
@@ -823,7 +823,12 @@ const OPERATIONS = [
 	// 管理の画面の共通の形(共通アーキテクチャ 構成 6.4)。画面はデザインテンプレートの admin.js が描く。旧い口(上)も残している
 	{
 		id: "listAdminUsers", method: "get", path: "/api/admin/users", role: "admin", tag: "利用者管理", summary: "利用者の台帳(管理の画面の共通の形)", aiGuide: false,
-		description: "`{users: [{email, role, addedBy, addedAt, lastLoginAt}], roles: [{value, label}], self}`。`self` は呼んだ管理者"
+		auditKey: true,
+		description: "`{users: [{email, role, addedBy, addedAt, lastLoginAt}], roles: [{value, label}], self}`。"
+			+ "`role` は admin / readwrite / readonly(`roles` に画面の表記)、`addedAt` は台帳に足した日時、`lastLoginAt` は画面で最後にログインした日時(無ければ null。APIキーの利用では変わらない)。"
+			+ "`self` は呼んだ管理者(audit のキーでは、キーを発行した管理者)。"
+			+ "画面(管理者)のほか、監査ログ用のAPIキー(`audit`)で読める。readonly/readwrite のキーでは読めない(403)。足す・変える・外す口は audit のキーでも 403",
+		responses: {403: "管理者でない・readonly/readwrite のキー・発行者が管理者でなくなった audit のキー(`code: admin_required`)"}
 	},
 	{
 		id: "addAdminUser", method: "post", path: "/api/admin/users", role: "admin", tag: "利用者管理", summary: "利用者を台帳に足す(管理の画面の共通の形)", aiGuide: false,
@@ -852,7 +857,7 @@ const OPERATIONS = [
 		auditKey: true,
 		description: "`{entries: [{id, at, user, action, target, result, via, keyRole, ip}], actions: [{value, label}], limit, nextBefore}`。"
 			+ "`result` は success / denied(権限で断った)/ failed、`via` は screen / apikey。`nextBefore` があれば `before` に入れて続きを読む。"
-			+ "画面(管理者)のほか、監査ログを読むだけのAPIキー(`audit`)で読める。readonly/readwrite のキーでは読めない(403)",
+			+ "画面(管理者)のほか、監査ログ用のAPIキー(`audit`)で読める。readonly/readwrite のキーでは読めない(403)",
 		params: [
 			{name: "range", in: "query", description: "1d / 7d(既定)/ 30d / 90d(いまから遡る期間)"},
 			{name: "user", in: "query", description: "利用者(メールアドレスの部分一致)"},
@@ -1477,21 +1482,21 @@ const buildSourcesTable = ({base, version, clientVersion, today}) => [
 ].join("\n");
 
 /**
- * 監査ログを読むだけのAPIキー(audit)の利用ガイド。画面で audit のキーを発行したときの「AIチャット貼り付け用」と、
- * GET api/usage.md?for=audit(画面のログインから)で使う。audit のキーは api/usage.md を読めない(監査ログのほかは 403)ので、
+ * 監査ログ用のAPIキー(audit。監査ログと利用者の一覧を読むだけ)の利用ガイド。画面で audit のキーを発行したときの「AIチャット貼り付け用」と、
+ * GET api/usage.md?for=audit(画面のログインから)で使う。audit のキーは api/usage.md を読めない(監査ログ・利用者の一覧のほかは 403)ので、
  * 渡す文だけで読めるようにする。絞り込みの説明は OPERATIONS の listAdminAudit から作る(1 か所で直す)
  */
 module.exports.buildAuditUsageMarkdown = ({baseUrl, pageSize = 100}) => {
 	const base = String(baseUrl).replace(/\/$/, "");
 	const op = OPERATIONS.find((item) => item.id === "listAdminAudit");
 	const params = op.params.map((param) => `| \`${param.name}\` | ${param.description} |`).join("\n");
-	return `# Document Manager 監査ログの読み方(監査ログを読むだけのAPIキー)
+	return `# Document Manager 監査ログの読み方(監査ログ用のAPIキー)
 
-このAPIキーで読めるのは、Document Manager の監査ログ(全員ぶんの操作の記録。新しい順)だけです。
+このAPIキーで読めるのは、Document Manager の監査ログ(全員ぶんの操作の記録。新しい順)と、利用者の一覧(台帳に登録した利用者・権限・最終ログイン)だけです。
 
 - ベースURL: ${base}
 - 認証: HTTPヘッダー \`Authorization: Bearer <APIキー>\`
-- 呼べるのは \`GET ${base}/api/admin/audit\` だけです。ほかの口(文書・利用ガイド・版の確認なども含む)は 403 \`{"code": "audit_only_key"}\` になります
+- 呼べるのは \`GET ${base}/api/admin/audit\`(監査ログ)と \`GET ${base}/api/admin/users\`(利用者の一覧)だけです。ほかの口(利用者を足す・変える・外す口、文書・利用ガイド・版の確認なども含む)は 403 \`{"code": "audit_only_key"}\` になります
 - 発行した人が管理者でなくなると 403 \`{"code": "admin_required"}\`、台帳から外れると 401 になります。管理者に新しいキーを発行し直してもらってください
 - 有効期限は最長1年です。切れると 401 になります。続けて使うときは、期限の前に管理者が画面で発行し直します
 
@@ -1518,9 +1523,22 @@ curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=1d&be
 curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/audit?range=90d&before=2026-12-01T00:00:00Z|"
 \`\`\`
 
+## 利用者の一覧(棚卸し)
+
+\`GET ${base}/api/admin/users\` → \`{users: [{email, role, addedBy, addedAt, lastLoginAt}], roles: [{value, label}], self}\`
+
+- 台帳に登録した利用者を全員、1 回で返します(続きは無い)。絞り込みのクエリはありません
+- \`role\` は admin / readwrite / readonly(\`roles\` に画面の表記: 管理者・編集可・閲覧のみ)。\`addedBy\` は台帳に足した人、\`addedAt\` は足した日時
+- \`lastLoginAt\` は画面で最後にログインした日時(ISO 8601、UTC)。一度もログインしていなければ null。APIキーを使っただけでは変わりません
+- \`self\` は、このキーを発行した管理者です
+
+\`\`\`bash
+curl -H "Authorization: Bearer <APIキー>" "${base}/api/admin/users"
+\`\`\`
+
 ## 注意
 
-- 監査ログには、利用者のメールアドレスと接続元のIPアドレスが入っています。報告資料に載せる範囲は、利用者に確認してください
+- 監査ログと利用者の一覧には、利用者のメールアドレスが入っています(監査ログには接続元のIPアドレスも)。報告資料に載せる範囲は、利用者に確認してください
 - 定期に読むときは、読む間隔に合う \`range\` を選び(毎日なら \`1d\`)、\`nextBefore\` が null になるまで続けて読んでください
 - \`range\` は、いまから遡る期間です(最長 \`90d\`)。過去の月をさかのぼるときは \`range=90d\` にし、\`before\` に \`日時|\`(ID は空)を入れると、その日時より古い行から読めます。90 日より前は読めません
 - このキーで書き込みはできません。ほかの操作が要るときは、別のキーを発行してもらってください
@@ -1654,7 +1672,7 @@ module.exports.buildOpenApi = ({baseUrl, vectorSearchEnabled, mockupsEnabled, mi
 			tags: [op.tag],
 			"x-role": op.role,
 			"x-api-key-usable": (op.role !== "admin" || op.auditKey === true) && op.sessionOnly !== true,
-			// 監査ログを読むだけのキー(audit)で呼べる口。audit のキーは、ここに true の口のほかはすべて 403(audit_only_key)
+			// 監査ログ用のキー(audit)で呼べる口(監査ログ・利用者の一覧)。audit のキーは、ここに true の口のほかはすべて 403(audit_only_key)
 			...(op.auditKey === true ? {"x-api-key-roles": ["audit"]} : {}),
 			...(parameters.length > 0 ? {parameters} : {}),
 			...(op.body ? {
