@@ -33,8 +33,9 @@ FROM node:24-alpine
 # /app/certs: 下で RDS の証明書の束を置く場所。ADD に作らせると、node のユーザーが入れない権限(700)になるので、先に作っておく
 # zlib: 元のイメージの版(1.3.2-r1)に CVE-2026-4738 があるので、直った版へ上げる(元のイメージが新しくなれば何もしない)
 # libssl3・libcrypto3: 元のイメージの OpenSSL(3.5.9-r0)に CVE-2026-107496・95691・95692・88822・88823 があるので、同じく直った版へ上げる
+# busybox・busybox-binsh・ssl_client: 元のイメージの BusyBox(1.38.0-r9)に CVE-2026-124747(wget の FTP の続きの取得)があるので、同じく直った版へ上げる
 RUN apk add --no-cache tzdata \
-	&& apk upgrade --no-cache zlib libssl3 libcrypto3 \
+	&& apk upgrade --no-cache zlib libssl3 libcrypto3 busybox busybox-binsh ssl_client \
 	&& rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
 	&& mkdir -p /app/certs && chmod 755 /app/certs
 ENV TZ=Asia/Tokyo

@@ -71,6 +71,10 @@ jobs:
           tags: document-manager-pdf-converter:test
           cache-from: type=gha,scope=pdf-converter
           cache-to: type=gha,mode=max,scope=pdf-converter
+          # 週ごとの作り直し(schedule)と手動の実行では、層の控えを使わない。
+          # 控えを使うと、元のイメージが同じ間は apt-get upgrade の層がそのまま使い回され、
+          # あとから出た Debian の修正が入らない(下の Push は、ここで作り直した層を控えから使う)
+          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
       # 運用と同じ絞り方(読み取り専用・権限なし)で立てる。ここで動かないものは運用でも動かない。
       # 既定値のインスタンスと、上限・タイムアウトを小さくしたインスタンスの2つを立てる

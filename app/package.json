@@ -35,6 +35,11 @@
 	"overrides": {
 		"mhtml-to-html": {
 			"glob": "^14.0.4"
+		},
+		"html-to-text": {
+			"htmlparser2": {
+				"domutils": "^4.2.0"
+			}
 		}
 	}
 }
